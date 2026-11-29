@@ -37,7 +37,8 @@ export function parseAlternates(els: El[]): Alternate[] {
 
 /** The video to offer: the first video alternate, preferring the tallest up to 1080 lines (then the smallest above). */
 export function pickVideo(alts: Alternate[]): Alternate | null {
-  const v = alts.filter((a) => a.type.startsWith("video/"));
+  // A YouTube page is not a video file: it is offered as "Watch on YouTube" instead (youtube.ts).
+  const v = alts.filter((a) => a.type.startsWith("video/") && !/^https?:\/\/([^/]+\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)(\/|$)/i.test(a.url));
   if (!v.length) return null;
   const ok = v.filter((a) => (a.height ?? 0) <= 1080).sort((a, b) => (b.height ?? 0) - (a.height ?? 0));
   return ok[0] ?? [...v].sort((a, b) => (a.height ?? 0) - (b.height ?? 0))[0];

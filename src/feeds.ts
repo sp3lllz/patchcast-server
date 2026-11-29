@@ -7,6 +7,7 @@ import { parseTag, readTag, sniffImage } from "./id3.ts";
 import { parseTranscript, pickTranscript, transcriptKind, type Transcript } from "./transcript.ts";
 import { FetchError, Semaphore, safeFetch } from "./net.ts";
 import { feedKey, httpFallback } from "./urls.ts";
+import { channelFeedUrl, parseYouTubeFeed, type YouTubeVideo } from "./youtube.ts";
 
 const FEED_MAX = 40 * 1024 * 1024, ART_MAX = 12 * 1024 * 1024, CHAPTERS_MAX = 4 * 1024 * 1024, TRANSCRIPT_MAX = 8 * 1024 * 1024;
 const ART_CACHE_MAX = 512 * 1024 * 1024;
@@ -23,6 +24,8 @@ export class Feeds {
   private transcriptLocks = new Map<number, Promise<(Transcript & { source: string; language: string | null }) | null>>();
   private artLocks = new Map<string, Promise<{ path: string; mime: string } | null>>();
   private refreshing: Promise<void> | null = null;
+  /** YouTube channel RSS (latest 15 videos), in memory: 6 h when fetched, 30 min after a failure. */
+  private youtube = new Map<string, { at: number; ttl: number; videos: YouTubeVideo[] | null; p?: Promise<YouTubeVideo[] | null> }>();
   private closed = false;
   close() { this.closed = true; }
   /** Called with the feed keys that gained or changed episodes. */
@@ -192,6 +195,29 @@ export class Feeds {
       this.log.warn({ episode: id, err: err.message }, "transcript failed"); // not cached: tried again next time
       return null;
     }
+  }
+
+  /** A channel's latest videos for "Watch on YouTube" (0.11), or null when YouTube can't be reached. No API key: the public RSS. */
+  async youtubeVideos(channel: string, now = Date.now()): Promise<YouTubeVideo[] | null> {
+    const c = this.youtube.get(channel);
+    if (c?.p) return c.p;
+    if (c && now - c.at < c.ttl) return c.videos;
+    const p = (async () => {
+      try {
+        const r = await safeFetch(channelFeedUrl(channel), { maxBytes: 2 * 1024 * 1024, timeoutMs: 10_000, allowHosts: this.allow });
+        if (r.status !== 200) throw new FetchError("http", `HTTP ${r.status}`, r.status);
+        const videos = parseYouTubeFeed(decodeXml(r.bytes, r.headers["content-type"]));
+        this.youtube.set(channel, { at: now, ttl: 6 * 3_600_000, videos });
+        return videos;
+      } catch (err: any) {
+        this.log.warn({ channel, err: err.message }, "youtube channel failed");
+        this.youtube.set(channel, { at: now, ttl: 30 * 60_000, videos: null });
+        return null;
+      }
+    })();
+    this.youtube.set(channel, { at: now, ttl: 0, videos: null, p });
+    if (this.youtube.size > 2000) this.youtube.delete(this.youtube.keys().next().value!);
+    return p;
   }
 
   /** Podcasting 2.0 JSON → PSC in the feed → ID3 CHAP via HTTP Range. Also picks up embedded episode art. */

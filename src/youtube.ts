@@ -1,7 +1,7 @@
 import { decodeEntities, parseDate } from "./feed.ts";
 
 /**
- * v0.11.0 F1 "Watch on YouTube" — matching rules (WIP: not wired into the database, API or clients yet; see the app repo's
+ * v0.11.0 F1 "Watch on YouTube" (see the app repo's
  * docs/PROGRESS-0.11.0.md). Decided by Patch: a plain link that opens YouTube, no embedded player, no stream extraction,
  * no API key: a channel's public RSS (https://www.youtube.com/feeds/videos.xml?channel_id=UC…) is matched to episodes by
  * title and date. The apps will port these rules (as with transcripts) so matching also works without a server.
@@ -77,4 +77,78 @@ export function matchVideo(episode: { title: string; pubDate: number | null }, v
     if (!best || sim > best.sim || (sim === best.sim && Math.abs(gap) < Math.abs(best.gap))) best = { v, sim, gap };
   }
   return best?.v ?? null;
+}
+
+const VIDEO_ID = /^[\w-]{11}$/;
+const YT_HOST = /(^|\.)(youtube\.com|youtube-nocookie\.com)$/i;
+
+/**
+ * A video id from a YouTube link: youtube.com/watch?v=…, youtu.be/…, /shorts/…, /live/…, /embed/… (m. and music. too).
+ * `bareId` also accepts the 11-character id on its own (only for what a person types, never for feed data).
+ */
+export function videoId(input: string | null | undefined, bareId = false): string | null {
+  const s = (input ?? "").trim();
+  if (bareId && VIDEO_ID.test(s)) return s;
+  let u: URL;
+  try { u = new URL(s); } catch { return null; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (/^youtu\.be$/i.test(u.hostname)) { const id = u.pathname.split("/")[1] ?? ""; return VIDEO_ID.test(id) ? id : null; }
+  if (!YT_HOST.test(u.hostname)) return null;
+  const v = u.searchParams.get("v");
+  if (u.pathname === "/watch" && v && VIDEO_ID.test(v)) return v;
+  const m = /^\/(?:shorts|live|embed|v)\/([\w-]{11})(\/|$)/.exec(u.pathname);
+  return m ? m[1] : null;
+}
+
+export const isYouTubeUrl = (url: string) => { try { const h = new URL(url).hostname; return YT_HOST.test(h) || /^youtu\.be$/i.test(h); } catch { return false; } };
+
+/** The publisher's own link to the episode's video: a podcast:alternateEnclosure source or the item <link> on YouTube. */
+export function declaredVideo(e: { link?: string | null; alternates?: { url: string }[] | null }): string | null {
+  for (const a of e.alternates ?? []) { const id = videoId(a.url); if (id) return id; }
+  return videoId(e.link);
+}
+
+/**
+ * The channel to match against. Per-show setting `youtubeChannel`: a channel id = use it, "" = never look, null/absent = automatic
+ * (the channel the feed's own <link> points to, if it is a YouTube channel).
+ */
+export function showChannel(setting: unknown, feedLink: string | null | undefined): { id: string; source: "setting" | "feed" } | null {
+  if (setting === "") return null;
+  const own = typeof setting === "string" ? channelId(setting) : null;
+  if (own) return { id: own, source: "setting" };
+  const f = channelId(feedLink);
+  return f ? { id: f, source: "feed" } : null;
+}
+
+export interface YouTubeLink { videoId: string; url: string; source: "manual" | "feed" | "channel" }
+/**
+ * The video for an episode, in order: the person's own choice (per-show setting `youtubeVideos[guid]`: a video id, or "" = never),
+ * the publisher's declared video, then a match in the channel's latest videos (the channel RSS only lists the newest 15).
+ */
+export function resolveYouTube(o: {
+  manual: unknown; declared: string | null; videos: YouTubeVideo[] | null; episode: { title: string; pubDate: number | null };
+}): YouTubeLink | null {
+  const out = (id: string, source: YouTubeLink["source"]): YouTubeLink => ({ videoId: id, url: watchUrl(id), source });
+  if (o.manual === "") return null;
+  if (typeof o.manual === "string" && VIDEO_ID.test(o.manual)) return out(o.manual, "manual");
+  if (o.declared) return out(o.declared, "feed");
+  const m = o.videos ? matchVideo(o.episode, o.videos) : null;
+  return m ? out(m.id, "channel") : null;
+}
+
+/** Cleans the two per-show YouTube settings (shared with sync's cleanSettings). Invalid values are dropped. */
+export const MAX_YOUTUBE_LINKS = 200;
+export function cleanYouTubeSettings(s: Record<string, unknown>, out: Record<string, unknown>) {
+  if (s.youtubeChannel === null || s.youtubeChannel === "") out.youtubeChannel = s.youtubeChannel;
+  else if (typeof s.youtubeChannel === "string") { const id = channelId(s.youtubeChannel); if (id) out.youtubeChannel = id; }
+  if (s.youtubeVideos && typeof s.youtubeVideos === "object" && !Array.isArray(s.youtubeVideos)) {
+    const m: Record<string, string> = {};
+    for (const [guid, v] of Object.entries(s.youtubeVideos as Record<string, unknown>)) {
+      if (Object.keys(m).length >= MAX_YOUTUBE_LINKS) break;
+      if (!guid || guid.length > 1000 || typeof v !== "string") continue;
+      const id = v === "" ? "" : videoId(v, true);
+      if (id !== null) m[guid] = id;
+    }
+    out.youtubeVideos = m;
+  }
 }

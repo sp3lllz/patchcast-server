@@ -163,7 +163,7 @@ function PodcastPage({ id }: { id: number }) {
           {p.funding?.[0] && <a class="btn tonal" href={p.funding[0].url} target="_blank" rel="noopener noreferrer" title={`${p.funding[0].text} (opens the podcast's page)`}>♥ {p.funding[0].text}</a>}
           <label class="check"><input type="checkbox" checked={!!p.settings.exclude} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { exclude: e.currentTarget.checked }))} /> Exclude from New episodes</label>
           <label class="check">Speed <select value={String(p.settings.speed ?? 1)} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { speed: Number(e.currentTarget.value) }))}>{[...new Set([0.8, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, p.settings.speed ?? 1])].sort().map((s) => <option value={String(s)}>{s}×</option>)}</select></label>
-        </div></div></div>
+        </div>{p.subscribed && <YouTubeChannel p={p} />}</div></div>
       {p.error && <p class="err">Last refresh failed: {p.error}</p>}
       {p.description && <div class={`desc ${more ? "open" : ""}`} onClick={() => setMore(!more)}><Notes html={p.description} /></div>}
       <div class="tabs">
@@ -281,7 +281,7 @@ function EpisodePage({ id }: { id: number }) {
         <A to={`/podcast/${e.feedId}`} class="sub">{e.podcast}</A>{e.numbering && <div class="sub numbering">{e.numbering}</div>}<h1>{e.title}</h1>
         <div class="sub">{day(e.pubDate)}{e.durationMs ? ` · ${dur(e.durationMs)}` : ""}{e.positionMs > 0 && !e.played ? ` · at ${fmt(at ?? e.positionMs)}` : ""}{e.played ? " · Played" : ""}{e.lastDevice && !current && e.positionMs > 0 ? ` · last on ${e.lastDevice.name}` : ""}</div>
         <People list={e.persons} label="People in this episode" />
-        {e.video && <a class="textlink" href={e.video.url} target="_blank" rel="noopener noreferrer">Watch the video{e.video.height ? ` (${e.video.height}p)` : ""}</a>}
+        <div class="links">{e.video && <a class="textlink" href={e.video.url} target="_blank" rel="noopener noreferrer">Watch the video{e.video.height ? ` (${e.video.height}p)` : ""}</a>}<YouTubeLinks id={id} /></div>
         <div class="actions">
           <button class="btn primary" onClick={() => (current ? P.toggle() : P.play(id))}><Icon n={playing ? "pause" : "play"} /> {playing ? "Pause" : e.positionMs > 0 && !e.played ? `Resume ${fmt(at ?? e.positionMs)}` : "Play"}</button>
           <button class="btn tonal" onClick={() => P.addToQueue(id, true)}>Play next</button>
@@ -292,6 +292,55 @@ function EpisodePage({ id }: { id: number }) {
       <EpisodePanels e={e} chapters={ch?.chapters ?? []} position={at} onSeek={(ms) => P.play(id, ms)} />
     </>
   );
+}
+
+// ------------------------------------------------------------ 0.11.0 F1: Watch on YouTube
+interface YouTubeInfo { youtube: { videoId: string; url: string; source: "manual" | "feed" | "channel" } | null; channel: { id: string; source: string } | null; manual: string | null; checked: boolean }
+const useYouTube = (id: number | null) => useData<YouTubeInfo>(id ? `/episodes/${id}/youtube` : null);
+
+/** Episode page: a small "Watch on YouTube" text link next to the other links, only when a video is matched, plus a quiet way to fix it. */
+function YouTubeLinks({ id }: { id: number }) {
+  const { data: y, reload } = useYouTube(id);
+  const [edit, setEdit] = useState(false), [v, setV] = useState("");
+  const save = (video: string | null) => attempt(async () => { await api("PUT", `/episodes/${id}/youtube`, { video }); setEdit(false); setV(""); reload(); },
+    video === null ? "YouTube video: automatic" : video === "" ? "No YouTube video for this episode" : "YouTube video linked");
+  return <div class="ytlinks">
+    {y?.youtube && <a class="textlink" href={y.youtube.url} target="_blank" rel="noopener noreferrer" title="Opens YouTube">Watch on YouTube</a>}
+    {y && !edit && <button class="textlink quiet" aria-expanded="false" onClick={() => setEdit(true)}>{y.youtube ? "Wrong video?" : "Link a YouTube video…"}</button>}
+    {edit && <form class="ytedit" onSubmit={(e) => { e.preventDefault(); void save(v); }}>
+      <input type="url" required placeholder="https://www.youtube.com/watch?v=…" aria-label="YouTube video link" value={v} onInput={(e) => setV(e.currentTarget.value)} />
+      <button class="btn tonal">Link</button>
+      {y?.manual !== "" && <button type="button" class="btn" onClick={() => save("")}>No video</button>}
+      {y?.manual !== null && <button type="button" class="btn" onClick={() => save(null)}>Automatic</button>}
+      <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
+      <p class="sub">{y?.channel ? "Patchcast looks for this episode in the latest 15 videos of the show's YouTube channel; older episodes need a link here." : "Set the show's YouTube channel on its podcast page, or link this episode's video here."}</p>
+    </form>}
+  </div>;
+}
+
+/** Podcast page: which YouTube channel to look in (automatic = the one the feed links to; off = never). Synced per show. */
+function YouTubeChannel({ p }: { p: Podcast }) {
+  const [edit, setEdit] = useState(false), [v, setV] = useState("");
+  const cur = p.youtubeChannel, set = p.settings.youtubeChannel;
+  const save = (youtubeChannel: string | null) => attempt(async () => { await api("PATCH", `/subscriptions/${p.id}`, { youtubeChannel }); setEdit(false); setV(""); }, "Saved");
+  const label = set === "" ? "YouTube: off" : cur ? `YouTube channel: ${cur.source === "feed" ? "from the feed" : "set by you"}` : "YouTube channel: none";
+  if (!edit) return <button class="textlink quiet" onClick={() => setEdit(true)}>{label}</button>;
+  return <form class="ytedit" onSubmit={(e) => { e.preventDefault(); if (!/youtube\.com\/(channel\/UC|feeds\/videos\.xml\?channel_id=UC)|^UC[\w-]{22}$/.test(v.trim())) { say("Paste the channel's address (youtube.com/channel/UC…)"); return; } void save(v.trim()); }}>
+    <input placeholder="https://www.youtube.com/channel/UC…" aria-label="YouTube channel address" value={v} onInput={(e) => setV(e.currentTarget.value)} />
+    <button class="btn tonal">Save</button>
+    {set !== "" && <button type="button" class="btn" onClick={() => save("")}>Off</button>}
+    {set != null && <button type="button" class="btn" onClick={() => save(null)}>Automatic</button>}
+    <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
+    <p class="sub">Episodes get a "Watch on YouTube" link when a video in this channel has the same title (within a week). @handles can't be used: open the channel, then copy the address from "Share channel".</p>
+  </form>;
+}
+
+/** Expanded player: an overflow menu that exists only when it has something in it (today: Watch on YouTube). */
+function PlayerMore({ id }: { id: number }) {
+  const y = useYouTube(id).data?.youtube;
+  if (!y) return null;
+  return <details class="more-menu"><summary class="ib" aria-label="More" title="More">⋯</summary>
+    <div class="menu" role="menu"><a role="menuitem" href={y.url} target="_blank" rel="noopener noreferrer">Watch on YouTube</a></div></details>;
 }
 
 /** Show notes, Chapters and Transcript in one segmented control; a tab only appears when the episode has that (0.11.0). */
@@ -536,7 +585,7 @@ function PlayerBar() {
   return (
     <>
       {open && <div class="now" role="dialog" aria-label="Now playing"><div class="inner">
-        <div class="head"><Btn n="down" label="Close player" onClick={() => expanded.set(false)} /><span class="grow" /><A to={`/episode/${p.ep.id}`} class="btn">Episode page</A></div>
+        <div class="head"><Btn n="down" label="Close player" onClick={() => expanded.set(false)} /><span class="grow" /><A to={`/episode/${p.ep.id}`} class="btn">Episode page</A><PlayerMore id={p.ep.id} /></div>
         <div class="cols"><div class="left"><Art src={art} cls="huge" /><h2>{p.ep.title}</h2><div class="sub">{p.ep.podcast}</div>{c && !c.hidden && <div class="chapter">{c.title}</div>}<Seek /><Controls />
           <div class="extras toolbar"><Speed /><SleepMenu />
             <button class={`btn ${shown === "notes" ? "on" : ""}`} aria-pressed={shown === "notes"} aria-controls="now-panel" aria-label="Show notes" onClick={() => show("notes")}>Notes</button>

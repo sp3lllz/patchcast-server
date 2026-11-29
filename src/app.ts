@@ -10,6 +10,7 @@ import { Feeds } from "./feeds.ts";
 import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pickShuffle, type EpisodeChange } from "./sync.ts";
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
+import { declaredVideo, resolveYouTube, showChannel, videoId } from "./youtube.ts";
 import { feedKey, normalizeFeedUrl } from "./urls.ts";
 import { Accounts } from "./accounts.ts";
 import { OidcClient } from "./oidc.ts";
@@ -334,6 +335,7 @@ export async function buildApp(o: AppOptions) {
           id: f.id, feedUrl: f.url, title: f.title ?? f.s_title ?? f.url, author: f.author, description: notes(f.description), image: artUrl(f.image), link: f.link,
           error: f.error, fetchedAt: f.fetched_at, subscribed: !f.deleted, settings: JSON.parse(f.settings), rating: sync.rating(u, f.key), persons: personsOut(f.persons),
           funding: f.funding ? JSON.parse(f.funding) : [], guid: f.guid ?? null, medium: f.medium ?? null, locked: !!f.locked,
+          youtubeChannel: showChannel(JSON.parse(f.settings).youtubeChannel, f.link),
           episodes: db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, u, f.id).map(ep),
         };
       });
@@ -343,6 +345,35 @@ export async function buildApp(o: AppOptions) {
         const st = sync.state(u, e.feed_key, e.guid);
         const alts: Alternate[] = e.alternates ? JSON.parse(e.alternates) : [];
         return { ...ep(e), notes: notes(d.description), persons: personsOut(e.persons ?? e.feed_persons), alternates: alts, video: pickVideo(alts), lastDevice: st?.position_device ? { id: st.position_device, name: st.dname } : null };
+      });
+      // 0.11.0 F1: "Watch on YouTube". Separate from GET /episodes/:id because it may fetch the channel's RSS (≤ 10 s, cached).
+      const youtubeOf = async (u: number, e: Row) => {
+        const sub = db.get("SELECT s.settings, f.link FROM subscriptions s JOIN feeds f ON f.key=s.feed_key WHERE s.user_id=? AND s.feed_key=?", u, e.feed_key);
+        const set = sub ? JSON.parse(sub.settings) : {};
+        const manual = set.youtubeVideos?.[e.guid];
+        const declared = declaredVideo({ link: e.link, alternates: e.alternates ? JSON.parse(e.alternates) : [] });
+        const channel = showChannel(set.youtubeChannel, sub?.link);
+        const videos = manual === undefined && !declared && channel ? await feeds.youtubeVideos(channel.id) : null;
+        return { youtube: resolveYouTube({ manual, declared, videos, episode: { title: e.title, pubDate: e.pub_date } }), channel,
+          manual: manual === undefined ? null : manual, checked: videos !== null || manual !== undefined || !!declared || !channel };
+      };
+      a.get("/api/v1/episodes/:id/youtube", async (req) => {
+        const u = P(req).userId;
+        return youtubeOf(u, episodeOf(u, num((req.params as any).id)));
+      });
+      /** Link a video by hand ({video: URL or id}), never show one ({video: ""}) or go back to automatic ({video: null}). Synced. */
+      a.put("/api/v1/episodes/:id/youtube", async (req) => {
+        const p = P(req), e = episodeOf(p.userId, num((req.params as any).id));
+        const v = (req.body as any)?.video;
+        const id = v === null || v === "" ? v : typeof v === "string" && v.length <= 2048 ? videoId(v, true) : null;
+        if (id === null && v !== null) throw new AuthError(400, "bad_video", "That isn't a YouTube video link");
+        const sub = db.get("SELECT settings FROM subscriptions WHERE user_id=? AND feed_key=?", p.userId, e.feed_key)!;
+        const map = { ...(JSON.parse(sub.settings).youtubeVideos ?? {}) };
+        if (id === null) delete map[e.guid]; else { delete map[e.guid]; map[e.guid] = id; }
+        const keys = Object.keys(map);
+        if (keys.length > 200) for (const k of keys.slice(0, keys.length - 200)) delete map[k]; // oldest links go first
+        sync.push(p.userId, p.deviceId, { subscriptions: [{ feedUrl: e.feed_url, settings: { youtubeVideos: map }, settingsChangedAt: Date.now() }] });
+        return youtubeOf(p.userId, episodeOf(p.userId, e.id));
       });
       a.get("/api/v1/episodes/:id/chapters", async (req) => {
         const e = episodeOf(P(req).userId, num((req.params as any).id));

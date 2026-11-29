@@ -126,7 +126,9 @@ know. Ignore keys you don't understand.
 
 Per-podcast settings (`subscriptions[].settings`): `speed` (0.25–5 or null), `priority`, `autoQueue` (null/true/false),
 `exclude`, and since 0.10 `autoDownload` (null/true/false), `retentionMode` (null or as above), `retentionKeep` (null or 1–100),
-`newTimeoutDays` (null or 0–365). null = follow the user's setting. Invalid values are dropped.
+`newTimeoutDays` (null or 0–365), and since 0.11 `youtubeChannel` (a channel id `UC…`; `""` = never look; null = the channel the feed's
+`<link>` points to, if any) and `youtubeVideos` (`{episodeGuid: videoId | ""}`, at most 200; `""` = no video for that episode).
+null = follow the user's setting. Invalid values are dropped. Settings merge per key, so an older app that doesn't know a key never removes it.
 
 ### `GET /events` (server-sent events)
 `hello {rev,deviceId}` on connect · `change {rev,deviceId}` something was stored (pull, unless it was you) · `progress {deviceId,deviceName,episodeId,feedUrl,guid,enclosureUrl,title,positionMs,durationMs,playing,at}`
@@ -145,6 +147,12 @@ progress made elsewhere. Back off exponentially on errors; keep changes until a 
 `podcast:funding` (0.11+): `GET /podcasts/:id` carries `funding:[{url,text}]` (http(s) only, text defaults to "Support the show", at most 5) ·
 `podcast:guid` (0.11+): `GET /podcasts/:id` carries `guid` (lower case, or null). A podcast with no rating of its own shows the newest rating of a feed with the same guid (it moved to a new address); sync records stay keyed by feed URL ·
 `podcast:alternateEnclosure` (0.11+): `GET /episodes/:id` carries `alternates:[{type,url,bitrate,height,length,title,isDefault}]` (first http(s) source each, at most 10) and `video` (the version to offer: tallest up to 1080 lines, or null) ·
+Watch on YouTube (0.11+): `GET /episodes/:id/youtube` → `{youtube:{videoId,url,source:"manual"|"feed"|"channel"}|null, channel:{id,source:"setting"|"feed"}|null, manual, checked}`.
+Order: the person's own link (`youtubeVideos[guid]` below; `""` = never show one), the publisher's (a YouTube `podcast:alternateEnclosure` source or item
+`<link>`), then a match in the show's channel RSS (the latest 15 videos; title words Jaccard ≥ 0.6, published 2 days before to 7 days after the episode,
+best similarity then closest date; no API key). `checked:false` = YouTube couldn't be reached. `PUT /episodes/:id/youtube {video: URL|id|""|null}`
+(null = automatic again) stores it in the show's settings, so it syncs. `GET /podcasts/:id` carries `youtubeChannel` (the channel in use, or null).
+Apps match on the device with the same rules, so it works without a server ·
 `podcast:season`/`podcast:episode` (0.11+): episodes carry `numbering` ("Season 2 · Episode 5", using the tags' `name`/`display`; null without those tags); `GET /podcasts/:id` carries `medium` (lower case or null) and `locked` (boolean) ·
 `GET /settings` → `{settings:[{key,value,changedAt,rev,updatedAt,deviceId}]}`, `PUT /settings {values:{key:value}}` (0.10+) ·
 `POST /episodes/played {ids,played}`, `/episodes/:id/progress {positionMs,durationMs,playing,finished,changedAt,clientTime}`, `/subscriptions {url}`, `/refresh {podcastId?}` ·
