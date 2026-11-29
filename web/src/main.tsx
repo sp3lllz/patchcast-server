@@ -163,7 +163,7 @@ function PodcastPage({ id }: { id: number }) {
           {p.funding?.[0] && <a class="btn tonal" href={p.funding[0].url} target="_blank" rel="noopener noreferrer" title={`${p.funding[0].text} (opens the podcast's page)`}>♥ {p.funding[0].text}</a>}
           <label class="check"><input type="checkbox" checked={!!p.settings.exclude} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { exclude: e.currentTarget.checked }))} /> Exclude from New episodes</label>
           <label class="check">Speed <select value={String(p.settings.speed ?? 1)} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { speed: Number(e.currentTarget.value) }))}>{[...new Set([0.8, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, p.settings.speed ?? 1])].sort().map((s) => <option value={String(s)}>{s}×</option>)}</select></label>
-        </div>{p.subscribed && <YouTubeChannel p={p} />}</div></div>
+        </div>{p.subscribed && <><YouTubeChannel p={p} /><PrivateFeed p={p} /></>}</div></div>
       {p.error && <p class="err">Last refresh failed: {p.error}</p>}
       {p.description && <div class={`desc ${more ? "open" : ""}`} onClick={() => setMore(!more)}><Notes html={p.description} /></div>}
       <div class="tabs">
@@ -332,6 +332,30 @@ function YouTubeChannel({ p }: { p: Podcast }) {
     {set != null && <button type="button" class="btn" onClick={() => save(null)}>Automatic</button>}
     <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
     <p class="sub">Episodes get a "Watch on YouTube" link when a video in this channel has the same title (within a week). @handles can't be used: open the channel, then copy the address from "Share channel".</p>
+  </form>;
+}
+
+/**
+ * 0.11.1 F3: attach the paid/private version of this podcast's feed (Patreon, Supercast, a publisher's members feed…). Always an
+ * explicit action; its address is a secret, so the page only ever shows its host. The apps fetch it and use its ad-free audio.
+ */
+function PrivateFeed({ p }: { p: Podcast }) {
+  const [edit, setEdit] = useState(false), [v, setV] = useState(""), [busy, setBusy] = useState(false);
+  const save = async (url: string | null) => {
+    setBusy(true);
+    await attempt(async () => { await api("PUT", `/subscriptions/${p.id}/private-feed`, { url }); setEdit(false); setV(""); },
+      url ? "Private feed added. Your apps will use its episodes and ad-free audio." : "Private feed removed");
+    setBusy(false);
+  };
+  if (!edit) return <div class="links">{p.privateFeed
+    ? <><span class="sub">Private feed: {p.privateFeed.host}</span><button class="textlink quiet" onClick={() => setEdit(true)}>Replace…</button>
+      <button class="textlink quiet" onClick={() => confirm("Remove the private feed? Its bonus episodes leave this podcast on all your devices and episodes go back to the public audio.") && save(null)}>Remove</button></>
+    : <button class="textlink quiet" onClick={() => setEdit(true)}>Add paid/private feed…</button>}</div>;
+  return <form class="ytedit" onSubmit={(e) => { e.preventDefault(); void save(v.trim()); }}>
+    <input type="url" required autocomplete="off" spellcheck={false} placeholder="Your private RSS address" aria-label="Private feed address" value={v} onInput={(e) => setV(e.currentTarget.value)} />
+    <button class="btn tonal" disabled={busy}>{busy ? "Checking…" : p.privateFeed ? "Replace" : "Add"}</button>
+    <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
+    <p class="sub">Paste the personal feed address your podcast membership gave you (Patreon, Supercast, Memberful and similar offer one; Apple Podcasts and Spotify subscriptions don't). Its episodes join this podcast: the same episodes play the ad-free version, and bonus episodes are added. The address works like a password: it is kept on your server and sent only to your own apps.</p>
   </form>;
 }
 

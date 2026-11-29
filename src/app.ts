@@ -11,6 +11,7 @@ import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pick
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
 import { declaredVideo, resolveYouTube, showChannel, videoId } from "./youtube.ts";
+import { cleanPrivateFeed, privateFeedOut, settingsForBrowser } from "./privatefeed.ts";
 import { feedKey, normalizeFeedUrl } from "./urls.ts";
 import { Accounts } from "./accounts.ts";
 import { OidcClient } from "./oidc.ts";
@@ -324,7 +325,7 @@ export async function buildApp(o: AppOptions) {
         return {
           podcasts: rows.map((r) => ({
             id: r.feed_id, feedUrl: r.feed_url, title: r.f_title ?? r.title ?? r.feed_url, author: r.author, image: artUrl(r.image), error: r.error, fetchedAt: r.fetched_at,
-            total: r.total, unplayed: r.total - r.played, settings: JSON.parse(r.settings), addedAt: r.added_at, rating: sync.rating(u, r.feed_key),
+            total: r.total, unplayed: r.total - r.played, settings: settingsForBrowser(r.settings), privateFeed: privateFeedOut(JSON.parse(r.settings).privateFeed), addedAt: r.added_at, rating: sync.rating(u, r.feed_key),
             releases: db.all("SELECT pub_date p, type t FROM episodes WHERE feed_id=? AND pub_date IS NOT NULL ORDER BY pub_date DESC LIMIT 40", r.feed_id).map((x) => [x.p, x.t]),
           })).sort((x, y) => x.title.localeCompare(y.title, "en", { sensitivity: "base" })),
         };
@@ -333,7 +334,7 @@ export async function buildApp(o: AppOptions) {
         const u = P(req).userId, f = feedOf(u, num((req.params as any).id));
         return {
           id: f.id, feedUrl: f.url, title: f.title ?? f.s_title ?? f.url, author: f.author, description: notes(f.description), image: artUrl(f.image), link: f.link,
-          error: f.error, fetchedAt: f.fetched_at, subscribed: !f.deleted, settings: JSON.parse(f.settings), rating: sync.rating(u, f.key), persons: personsOut(f.persons),
+          error: f.error, fetchedAt: f.fetched_at, subscribed: !f.deleted, settings: settingsForBrowser(f.settings), privateFeed: privateFeedOut(JSON.parse(f.settings).privateFeed), rating: sync.rating(u, f.key), persons: personsOut(f.persons),
           funding: f.funding ? JSON.parse(f.funding) : [], guid: f.guid ?? null, medium: f.medium ?? null, locked: !!f.locked,
           youtubeChannel: showChannel(JSON.parse(f.settings).youtubeChannel, f.link),
           episodes: db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, u, f.id).map(ep),
@@ -497,7 +498,23 @@ export async function buildApp(o: AppOptions) {
         const p = P(req), f = feedOf(p.userId, num((req.params as any).id));
         sync.push(p.userId, p.deviceId, { subscriptions: [{ feedUrl: f.url, settings: cleanSettings((req.body ?? {}) as any), settingsChangedAt: Date.now() }] });
         const s = db.get("SELECT * FROM subscriptions WHERE user_id=? AND feed_key=?", p.userId, f.key)!;
-        return subOut(s);
+        return { ...subOut(s), settings: settingsForBrowser(s.settings) };
+      });
+      /**
+       * 0.11.1 F3: attach ({url}), replace ({url}) or remove ({url: null}) the show's private feed. The address is checked by reading
+       * it once (so a typo is caught now, not at the next refresh) and is then only ever sent to the person's apps, through sync.
+       */
+      a.put("/api/v1/subscriptions/:id/private-feed", async (req) => {
+        const p = P(req), f = feedOf(p.userId, num((req.params as any).id));
+        const raw = (req.body as any)?.url;
+        const url = cleanPrivateFeed(raw, f.url);
+        if (url === undefined) throw new AuthError(400, "bad_url", "That isn't a feed address (http or https), or it is the podcast's public feed");
+        if (url !== null) {
+          try { await feeds.fetchParsed(url); }
+          catch (e: any) { throw new AuthError(422, "feed_unreadable", `Couldn't read that feed: ${e instanceof FeedParseError ? "it isn't a podcast feed" : e.message}`); }
+        }
+        sync.push(p.userId, p.deviceId, { subscriptions: [{ feedUrl: f.url, settings: { privateFeed: url }, settingsChangedAt: Date.now() }] });
+        return { privateFeed: privateFeedOut(url) };
       });
       const refreshSem = new Semaphore(2);
       a.post("/api/v1/refresh", async (req) => {

@@ -2,6 +2,7 @@ import type { Db, Row } from "./db.ts";
 import { enclosureKey, feedKey, normalizeFeedUrl } from "./urls.ts";
 import { cleanSetting, MAX_SETTINGS_PER_USER } from "./settings.ts";
 import { cleanYouTubeSettings } from "./youtube.ts";
+import { cleanPrivateFeed } from "./privatefeed.ts";
 
 export interface EpisodeRef { feedUrl: string; guid?: string | null; enclosureUrl?: string | null; title?: string | null; pubDate?: number | null }
 export interface EpisodeChange extends EpisodeRef {
@@ -467,6 +468,9 @@ export function cleanSettings(s: Record<string, unknown>): Record<string, unknow
   if (s.newTimeoutDays === null || (typeof s.newTimeoutDays === "number" && Number.isInteger(s.newTimeoutDays) && s.newTimeoutDays >= 0 && s.newTimeoutDays <= 365)) out.newTimeoutDays = s.newTimeoutDays;
   // 0.11.0: Watch on YouTube — the show's channel and the person's own per-episode links.
   cleanYouTubeSettings(s, out);
+  // 0.11.1 F3: the private (paid) feed attached to this show. A secret: see privatefeed.ts.
+  const pf = cleanPrivateFeed(s.privateFeed);
+  if (pf !== undefined) out.privateFeed = pf;
   return out;
 }
 

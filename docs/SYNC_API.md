@@ -128,6 +128,9 @@ Per-podcast settings (`subscriptions[].settings`): `speed` (0.25–5 or null), `
 `exclude`, and since 0.10 `autoDownload` (null/true/false), `retentionMode` (null or as above), `retentionKeep` (null or 1–100),
 `newTimeoutDays` (null or 0–365), and since 0.11 `youtubeChannel` (a channel id `UC…`; `""` = never look; null = the channel the feed's
 `<link>` points to, if any) and `youtubeVideos` (`{episodeGuid: videoId | ""}`, at most 200; `""` = no video for that episode).
+Since 0.11.1 `privateFeed`: the address of the show's paid/private feed (http(s), ≤ 2048 characters, not the public feed; null = none).
+It usually carries the person's own token, so treat it like a password: clients must never log it or show it; the server never logs it
+and never sends it to browsers (web API below shows `privateFeed: {host} | null` instead and leaves it out of `settings`).
 null = follow the user's setting. Invalid values are dropped. Settings merge per key, so an older app that doesn't know a key never removes it.
 
 ### `GET /events` (server-sent events)
@@ -153,6 +156,11 @@ Order: the person's own link (`youtubeVideos[guid]` below; `""` = never show one
 best similarity then closest date; no API key). `checked:false` = YouTube couldn't be reached. `PUT /episodes/:id/youtube {video: URL|id|""|null}`
 (null = automatic again) stores it in the show's settings, so it syncs. `GET /podcasts/:id` carries `youtubeChannel` (the channel in use, or null).
 Apps match on the device with the same rules, so it works without a server ·
+Private feed (0.11.1+): `PUT /subscriptions/:id/private-feed {url | null}` attaches, replaces or removes it (the server reads it
+once to check it is a feed: `400 bad_url`, `422 feed_unreadable`; messages never contain the address). Clients merge the two
+sources with the rules in `src/privatefeed.ts` (`mergeSources`): the private feed always wins (its audio for an episode in both),
+bonus and public-only episodes stay in the one list, an episode keeps the identity (guid, under the public feed URL) it was first
+stored with; twins by guid, then the same enclosure, then the same title (ad-free/premium markers ignored) within 10 days ·
 `podcast:season`/`podcast:episode` (0.11+): episodes carry `numbering` ("Season 2 · Episode 5", using the tags' `name`/`display`; null without those tags); `GET /podcasts/:id` carries `medium` (lower case or null) and `locked` (boolean) ·
 `GET /settings` → `{settings:[{key,value,changedAt,rev,updatedAt,deviceId}]}`, `PUT /settings {values:{key:value}}` (0.10+) ·
 `POST /episodes/played {ids,played}`, `/episodes/:id/progress {positionMs,durationMs,playing,finished,changedAt,clientTime}`, `/subscriptions {url}`, `/refresh {podcastId?}` ·
