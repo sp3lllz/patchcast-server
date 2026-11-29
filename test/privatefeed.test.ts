@@ -69,10 +69,12 @@ import { Browser, Device, serve, withAdmin, addUser } from "./helpers.ts";
 test("API: attach a private feed; browsers never see its address; apps get it through sync; remove; gone with the account", async () => {
   const TOKEN = "s3cr3t-T0KEN-abc";
   const PUB = `<rss><channel><title>Show</title><item><guid>p1</guid><title>Foo</title><enclosure url="https://example.com/1.mp3"/></item></channel></rss>`;
+  let privBody = "";
   const PRIV = `<rss><channel><title>Show (Premium)</title><item><guid>x1</guid><title>Foo (Ad-Free)</title><enclosure url="https://example.com/x1.mp3"/></item></channel></rss>`;
+  privBody = PRIV;
   const host = await serve((req, res) => {
     if (req.url === "/pub") { res.setHeader("content-type", "application/rss+xml"); return res.end(PUB); }
-    if (req.url === `/priv/${TOKEN}.rss`) { res.setHeader("content-type", "application/rss+xml"); return res.end(PRIV); }
+    if (req.url === `/priv/${TOKEN}.rss`) { res.setHeader("content-type", "application/rss+xml"); return res.end(privBody); }
     if (req.url === "/notafeed") return res.end("<html>hello</html>");
     res.statusCode = 401; res.end();
   });
@@ -105,6 +107,27 @@ test("API: attach a private feed; browsers never see its address; apps get it th
     await new Promise((r) => setTimeout(r, 3));
     await phone.push({ subscriptions: [{ feedUrl: `${host.url}/pub`, settings: { privateFeed: "javascript:alert(1)" }, settingsChangedAt: Date.now() }] });
     assert.equal((await phone.pull()).json.subscriptions[0].settings.privateFeed, secret, "invalid values are dropped");
+    // The web player sees one list: the shared episode plays the private audio under its public identity, the bonus is there.
+    const PRIV2 = `<rss><channel><title>Show (Premium)</title>
+      <item><guid>x1</guid><title>Foo (Ad-Free)</title><enclosure url="https://example.com/x1.mp3"/></item>
+      <item><guid>xb</guid><title>Bonus: Extra</title><enclosure url="https://example.com/xb-${TOKEN}.mp3"/></item></channel></rss>`;
+    privBody = PRIV2;
+    await b.req("POST", "/api/v1/refresh", { podcastId: sub.id });
+    const list = (await b.req("GET", `/api/v1/podcasts/${sub.id}`)).json.episodes;
+    assert.deepEqual(list.map((e: any) => [e.guid, e.title, e.audioUrl.replace(TOKEN, "T")]).sort(),
+      [["p1", "Foo", "https://example.com/x1.mp3"], ["xb", "Bonus: Extra", "https://example.com/xb-T.mp3"]]);
+    const bonus = list.find((e: any) => e.guid === "xb"), foo = list.find((e: any) => e.guid === "p1");
+    assert.equal(bonus.feedId, sub.id, "presented as the show's episode");
+    // Progress on both is stored under the show's public feed and the apps' identities; no private address in it.
+    await b.req("POST", `/api/v1/episodes/${bonus.id}/progress`, { positionMs: 5000, durationMs: 60000, playing: false, changedAt: Date.now() });
+    await b.req("POST", `/api/v1/episodes/${foo.id}/progress`, { positionMs: 7000, durationMs: 60000, playing: false, changedAt: Date.now() });
+    const states = (await phone.pull()).json.episodes;
+    assert.deepEqual(states.map((s: any) => [s.feedUrl, s.guid, s.positionMs]).sort(), [[`${host.url.replace("http:", "https:")}/pub`, "p1", 7000], [`${host.url.replace("http:", "https:")}/pub`, "xb", 5000]].sort());
+    assert.equal(states.find((s: any) => s.guid === "p1").enclosureUrl, "https://example.com/1.mp3", "the shared episode's identity keeps the public enclosure");
+    assert.equal((await b.req("GET", `/api/v1/episodes/${bonus.id}`)).json.positionMs, 5000);
+    // Another person can't reach the private episodes.
+    addUser(ctx, "eve"); const eve = new Browser(ctx); await eve.login("eve");
+    assert.equal((await eve.req("GET", `/api/v1/episodes/${bonus.id}`)).status, 404);
     // An app on 0.11.0 pushing the show's other settings doesn't remove it.
     await new Promise((r) => setTimeout(r, 3));
     await phone.push({ subscriptions: [{ feedUrl: `${host.url}/pub`, settings: { speed: 2 }, settingsChangedAt: Date.now() }] });
@@ -113,11 +136,14 @@ test("API: attach a private feed; browsers never see its address; apps get it th
     await new Promise((r) => setTimeout(r, 3));
     assert.deepEqual((await b.req("PUT", `/api/v1/subscriptions/${sub.id}/private-feed`, { url: null })).json, { privateFeed: null });
     assert.equal((await phone.pull()).json.subscriptions[0].settings.privateFeed, null);
+    assert.equal(ctx.db.get("SELECT COUNT(*) n FROM feeds WHERE key LIKE 'private:%'")!.n, 0, "its feed row and episodes are gone");
+    assert.deepEqual((await b.req("GET", `/api/v1/podcasts/${sub.id}`)).json.episodes.map((e: any) => [e.guid, e.audioUrl]), [["p1", "https://example.com/1.mp3"]]);
     // Attach again, then delete the account: nothing of it is left.
     await new Promise((r) => setTimeout(r, 3));
     await b.req("PUT", `/api/v1/subscriptions/${sub.id}/private-feed`, { url: secret });
     assert.equal((await phone.req("DELETE", "/api/v1/me", { confirm: "sam" })).status, 200);
     assert.equal(ctx.db.get("SELECT COUNT(*) n FROM subscriptions WHERE settings LIKE ?", `%${TOKEN}%`)!.n, 0);
+    assert.equal(ctx.db.get("SELECT COUNT(*) n FROM feeds WHERE url LIKE ?", `%${TOKEN}%`)!.n, 0, "no private feed row left");
     assert.ok(!logText.includes(TOKEN), "the address never reaches the log");
   } finally { await ctx.stop(); await host.close(); }
 });

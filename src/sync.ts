@@ -2,7 +2,7 @@ import type { Db, Row } from "./db.ts";
 import { enclosureKey, feedKey, normalizeFeedUrl } from "./urls.ts";
 import { cleanSetting, MAX_SETTINGS_PER_USER } from "./settings.ts";
 import { cleanYouTubeSettings } from "./youtube.ts";
-import { cleanPrivateFeed } from "./privatefeed.ts";
+import { cleanPrivateFeed, privateKey } from "./privatefeed.ts";
 
 export interface EpisodeRef { feedUrl: string; guid?: string | null; enclosureUrl?: string | null; title?: string | null; pubDate?: number | null }
 export interface EpisodeChange extends EpisodeRef {
@@ -160,6 +160,8 @@ export class SyncStore {
     const settings = s.settings && typeof s.settings === "object" ? cleanSettings(s.settings) : null;
     const settingsAt = settings ? at(s.settingsChangedAt ?? s.changedAt) : 0;
     if (!s.deleted) this.ensureFeed(key, url, title);
+    // 0.11.1 F3: a private feed attached here gets its own feed row (fetched by the refresher, for the web player).
+    if (typeof settings?.privateFeed === "string") this.ensureFeed(privateKey(settings.privateFeed), settings.privateFeed, null);
     if (!cur) {
       this.db.run(`INSERT INTO subscriptions(user_id,feed_key,feed_url,title,settings,added_at,deleted,changed_at,settings_at,rev,updated_at,device_id)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, userId, key, url, title, JSON.stringify(settings ?? {}), now, s.deleted ? 1 : 0, changedAt, settingsAt, this.bump(userId), now, deviceId);

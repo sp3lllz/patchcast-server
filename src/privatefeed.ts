@@ -1,4 +1,32 @@
+import { createHash } from "node:crypto";
+import type { Db } from "./db.ts";
 import { feedKey } from "./urls.ts";
+
+/**
+ * The server keeps a private feed's episodes in its own `feeds` row (so the web player can play them), under a key made from a hash
+ * of the address: the address itself is in that row's url column only, never in a key, log line or answer.
+ */
+export const privateKey = (url: string) => "private:" + createHash("sha256").update(url).digest("hex").slice(0, 32);
+
+/** Private feed keys still attached to some active subscription (url by key). */
+export function attachedPrivateFeeds(db: Db): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const r of db.all("SELECT settings FROM subscriptions WHERE deleted=0 AND settings LIKE '%privateFeed%'")) {
+    const u = JSON.parse(r.settings).privateFeed;
+    if (typeof u === "string") out.set(privateKey(u), u);
+  }
+  return out;
+}
+
+/** Removes private feed rows (and their episodes) nobody has attached any more: replaced, removed, unsubscribed, account deleted. */
+export function dropOrphanPrivateFeeds(db: Db): number {
+  const keep = attachedPrivateFeeds(db);
+  let n = 0;
+  for (const f of db.all("SELECT id, key FROM feeds WHERE key LIKE 'private:%'")) {
+    if (!keep.has(f.key)) { db.run("DELETE FROM feeds WHERE id=?", f.id); n++; }
+  }
+  return n;
+}
 
 /**
  * v0.11.1 F3: a paid/private feed attached to a podcast the person already follows (decided by Patch, 28 Nov 2026).

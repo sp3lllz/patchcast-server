@@ -8,6 +8,7 @@ import { parseTranscript, pickTranscript, transcriptKind, type Transcript } from
 import { FetchError, Semaphore, safeFetch } from "./net.ts";
 import { feedKey, httpFallback } from "./urls.ts";
 import { channelFeedUrl, parseYouTubeFeed, type YouTubeVideo } from "./youtube.ts";
+import { attachedPrivateFeeds, dropOrphanPrivateFeeds } from "./privatefeed.ts";
 
 const FEED_MAX = 40 * 1024 * 1024, ART_MAX = 12 * 1024 * 1024, CHAPTERS_MAX = 4 * 1024 * 1024, TRANSCRIPT_MAX = 8 * 1024 * 1024;
 const ART_CACHE_MAX = 512 * 1024 * 1024;
@@ -135,6 +136,10 @@ export class Feeds {
     const run = async () => {
       const rows = this.db.all(`SELECT id FROM feeds f WHERE COALESCE(fetched_at,0)<=? AND EXISTS(SELECT 1 FROM subscriptions s WHERE s.feed_key=f.key AND s.deleted=0 ${userId ? "AND s.user_id=?" : ""})`,
         ...[Date.now() - olderThanMs, ...(userId ? [userId] : [])]);
+      // 0.11.1 F3: private feeds attached to the subscriptions (all of them: there are few, and their rows are per address).
+      if (!this.closed) dropOrphanPrivateFeeds(this.db);
+      const keys = [...attachedPrivateFeeds(this.db).keys()];
+      if (keys.length) rows.push(...this.db.all(`SELECT id FROM feeds WHERE COALESCE(fetched_at,0)<=? AND key IN (${keys.map(() => "?").join(",")})`, Date.now() - olderThanMs, ...keys));
       await Promise.all(rows.map((r) => this.refreshFeed(r.id)));
     };
     if (userId) return run();

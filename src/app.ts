@@ -11,7 +11,7 @@ import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pick
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
 import { declaredVideo, resolveYouTube, showChannel, videoId } from "./youtube.ts";
-import { cleanPrivateFeed, privateFeedOut, settingsForBrowser } from "./privatefeed.ts";
+import { cleanPrivateFeed, dropOrphanPrivateFeeds, mergeSources, privateFeedOut, privateKey, settingsForBrowser, type KnownEp } from "./privatefeed.ts";
 import { feedKey, normalizeFeedUrl } from "./urls.ts";
 import { Accounts } from "./accounts.ts";
 import { OidcClient } from "./oidc.ts";
@@ -53,6 +53,9 @@ export async function buildApp(o: AppOptions) {
   const feeds = new Feeds(db, config.dataDir, app.log as any, config.ssrfAllowHosts);
   feeds.onFeedChanged = (feedId, key) => {
     for (const s of db.all("SELECT user_id FROM subscriptions WHERE feed_key=? AND deleted=0", key)) events.send(s.user_id, "feed", { feedId });
+    if (key.startsWith("private:")) // 0.11.1 F3: the people whose show this private feed belongs to
+      for (const s of db.all("SELECT user_id, settings FROM subscriptions WHERE deleted=0 AND settings LIKE '%privateFeed%'"))
+        if (privateKey(JSON.parse(s.settings).privateFeed ?? "") === key) events.send(s.user_id, "feed", { feedId });
   };
 
   // ------------------------------------------------------------ errors, headers
@@ -141,7 +144,7 @@ export async function buildApp(o: AppOptions) {
   const audioProxy = (id: number) => `${base}/api/v1/audio/${id}`;
 
   const ep = (e: Row) => ({
-    id: e.id, feedId: e.feed_id, feedUrl: e.feed_url, guid: e.guid, title: e.title, podcast: e.podcast, audioUrl: e.audio_url, audioProxy: audioProxy(e.id),
+    id: e.id, feedId: e.feed_id, feedUrl: e.feed_url, guid: e.guid, title: e.title, podcast: e.podcast, audioUrl: e.audio_url, audioProxy: audioProxy(e.proxy_id ?? e.id),
     mime: e.mime, size: e.size, durationMs: e.duration_ms ?? e.s_duration ?? null, pubDate: e.pub_date, image: artUrl(e.image ?? e.embedded_art ?? e.feed_image),
     podcastImage: artUrl(e.feed_image), link: e.link, number: e.number, type: e.type, played: !!e.played, positionMs: e.position_ms ?? 0,
     positionAt: e.position_at ?? 0, lastPlayedAt: e.last_played_at ?? null, completedAt: e.completed_at ?? null,
@@ -161,14 +164,71 @@ export async function buildApp(o: AppOptions) {
     if (!f) throw new AuthError(404, "not_found", "Podcast not found");
     return f;
   };
+  // ---------------------------------------------------------- 0.11.1 F3: a show with a private (paid) feed, as one list
+  /** The person's private feed row for a show (by the public feed key), or null. */
+  const privateRowOf = (userId: number, pubKey: string): Row | null => {
+    const s = db.get("SELECT settings FROM subscriptions WHERE user_id=? AND feed_key=?", userId, pubKey);
+    const url = s ? JSON.parse(s.settings).privateFeed : null;
+    return typeof url === "string" ? db.get("SELECT id, key, error, fetched_at FROM feeds WHERE key=?", privateKey(url)) ?? null : null;
+  };
+  const stateFor = (userId: number, key: string, guid: string) =>
+    db.get("SELECT played, position_ms, position_at, last_played_at, completed_at, duration_ms s_duration FROM episode_state WHERE user_id=? AND feed_key=? AND guid=?", userId, key, guid);
+  /**
+   * The show's episodes merged with its private feed, with the same rules (and identities) as the apps: positions and played
+   * state live under the public feed and the identity the apps use. Rows from the private feed are presented as the show's.
+   */
+  const mergedShow = (userId: number, pub: Row /* public feed row */, priv: Row): Row[] => {
+    const pubRows = db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, userId, pub.id);
+    const privRows = db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, userId, priv.id);
+    type M = { guid: string; title: string; pubDate: number | null; audioUrl: string; pubRow?: Row; privRow?: Row };
+    const asM = (r: Row, k: "pubRow" | "privRow"): M => ({ guid: r.guid, title: r.title, pubDate: r.pub_date, audioUrl: r.audio_url, [k]: r });
+    const pubGuids = new Set(pubRows.map((r) => r.guid));
+    // What the apps have stored: the public episodes, plus identities they gave private episodes (seen in the person's state).
+    const known: KnownEp[] = [
+      ...pubRows.map((r) => ({ guid: r.guid, title: r.title, pubDate: r.pub_date, audioUrl: r.audio_url, fromPrivate: false })),
+      ...db.all("SELECT guid, title, pub_date, enclosure_url FROM episode_state WHERE user_id=? AND feed_key=?", userId, pub.key)
+        .filter((s) => !pubGuids.has(s.guid)).map((s) => ({ guid: s.guid, title: s.title ?? "", pubDate: s.pub_date, audioUrl: s.enclosure_url ?? "", fromPrivate: true })),
+    ];
+    const privList = priv.error && !privRows.length ? null : privRows.map((r) => asM(r, "privRow"));
+    const merged = mergeSources<M>(known, pubRows.map((r) => asM(r, "pubRow")), privList, (b, f) => ({ ...b, privRow: f.privRow }));
+    return merged.map((m) => {
+      const base: Row = m.ep.pubRow
+        ? { ...m.ep.pubRow, pub_audio_url: m.ep.pubRow.audio_url, audio_url: m.ep.privRow?.audio_url ?? m.ep.pubRow.audio_url, proxy_id: m.ep.privRow?.id,
+            duration_ms: m.ep.privRow?.duration_ms ?? m.ep.pubRow.duration_ms }
+        : { ...m.ep.privRow!, feed_id: pub.id, feed_url: pub.url, feed_key: pub.key, podcast: pub.title, feed_image: pub.image, private_only: true };
+      if (m.ep.privRow && !m.ep.pubRow || m.guid !== base.guid) {
+        const st = stateFor(userId, pub.key, m.guid) ?? {};
+        Object.assign(base, { played: st.played ?? 0, position_ms: st.position_ms ?? 0, position_at: st.position_at ?? 0, last_played_at: st.last_played_at ?? null,
+          completed_at: st.completed_at ?? null, s_duration: st.s_duration ?? null });
+      }
+      base.guid = m.guid;
+      return base;
+    }).sort((a, b) => (b.pub_date ?? 0) - (a.pub_date ?? 0));
+  };
   const episodeOf = (userId: number, id: number): Row => {
     const e = db.get(`${EP} WHERE e.id=? AND EXISTS(SELECT 1 FROM subscriptions x WHERE x.user_id=? AND x.feed_key=f.key)`, userId, id, userId);
-    if (!e) throw new AuthError(404, "not_found", "Episode not found");
-    return e;
+    if (e) {
+      const priv = privateRowOf(userId, e.feed_key);
+      if (!priv) return e;
+      const pub = db.get("SELECT * FROM feeds WHERE id=?", e.feed_id)!;
+      return mergedShow(userId, pub, priv).find((m) => m.id === id) ?? e;
+    }
+    // An episode of a private feed: only for the person who attached it, presented as an episode of their show.
+    const raw = db.get("SELECT f.key FROM episodes x JOIN feeds f ON f.id=x.feed_id WHERE x.id=?", id);
+    if (raw?.key?.startsWith("private:")) {
+      for (const s of db.all("SELECT feed_key, settings FROM subscriptions WHERE user_id=? AND deleted=0 AND settings LIKE '%privateFeed%'", userId)) {
+        const u = JSON.parse(s.settings).privateFeed;
+        if (typeof u !== "string" || privateKey(u) !== raw.key) continue;
+        const pub = db.get("SELECT * FROM feeds WHERE key=?", s.feed_key)!;
+        const m = mergedShow(userId, pub, privateRowOf(userId, s.feed_key)!).find((x) => x.id === id);
+        if (m) return m;
+      }
+    }
+    throw new AuthError(404, "not_found", "Episode not found");
   };
   /** podcast:person lists with their pictures through the art proxy (0.11). An episode without its own uses the show's. */
   const personsOut = (json: string | null | undefined) => (json ? (JSON.parse(json) as any[]) : []).map((p) => ({ ...p, img: artUrl(p.img) }));
-  const ref = (e: Row) => ({ feedUrl: e.feed_url as string, guid: e.guid as string, enclosureUrl: e.audio_url as string, title: e.title as string, pubDate: e.pub_date as number | null });
+  const ref = (e: Row) => ({ feedUrl: e.feed_url as string, guid: e.guid as string, enclosureUrl: (e.pub_audio_url ?? e.audio_url) as string, title: e.title as string, pubDate: e.pub_date as number | null });
 
   // ------------------------------------------------------------ public routes
   await app.register(async (r) => {
@@ -225,6 +285,7 @@ export async function buildApp(o: AppOptions) {
           if (admins <= 1 && users > 1) throw new AuthError(409, "last_admin", "You are the only administrator: give someone else administrator rights first (OIDC_ADMIN_GROUPS), or delete the other accounts");
         }
         db.run("DELETE FROM users WHERE id=?", p.userId); // cascades: devices, sessions, identity link, subscriptions, history, queue, settings, ratings
+        dropOrphanPrivateFeeds(db); // 0.11.1 F3: and the private feeds (their addresses carry the person's tokens)
         events.drop((c) => c.userId === p.userId);
         if (p.via === "cookie") setCookie(req, reply, "", 0);
         req.log.info("an account deleted itself");
@@ -269,6 +330,7 @@ export async function buildApp(o: AppOptions) {
         const id = num((req.params as any).id);
         if (id === P(req).userId) throw new AuthError(400, "bad_request", "You can't delete your own account");
         if (!db.run("DELETE FROM users WHERE id=?", id).changes) throw new AuthError(404, "not_found", "User not found");
+        dropOrphanPrivateFeeds(db);
         events.drop((c) => c.userId === id);
         return { ok: true };
       });
@@ -337,7 +399,7 @@ export async function buildApp(o: AppOptions) {
           error: f.error, fetchedAt: f.fetched_at, subscribed: !f.deleted, settings: settingsForBrowser(f.settings), privateFeed: privateFeedOut(JSON.parse(f.settings).privateFeed), rating: sync.rating(u, f.key), persons: personsOut(f.persons),
           funding: f.funding ? JSON.parse(f.funding) : [], guid: f.guid ?? null, medium: f.medium ?? null, locked: !!f.locked,
           youtubeChannel: showChannel(JSON.parse(f.settings).youtubeChannel, f.link),
-          episodes: db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, u, f.id).map(ep),
+          episodes: (() => { const pr = privateRowOf(u, f.key); return pr ? mergedShow(u, f, pr) : db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, u, f.id); })().map(ep),
         };
       });
       a.get("/api/v1/episodes/:id", async (req) => {
@@ -514,12 +576,21 @@ export async function buildApp(o: AppOptions) {
           catch (e: any) { throw new AuthError(422, "feed_unreadable", `Couldn't read that feed: ${e instanceof FeedParseError ? "it isn't a podcast feed" : e.message}`); }
         }
         sync.push(p.userId, p.deviceId, { subscriptions: [{ feedUrl: f.url, settings: { privateFeed: url }, settingsChangedAt: Date.now() }] });
+        dropOrphanPrivateFeeds(db);
+        if (url) { const row = db.get("SELECT id FROM feeds WHERE key=?", privateKey(url)); if (row) await feeds.refreshFeed(row.id, true); }
         return { privateFeed: privateFeedOut(url) };
       });
       const refreshSem = new Semaphore(2);
       a.post("/api/v1/refresh", async (req) => {
         const p = P(req), id = (req.body as any)?.podcastId;
-        if (id) { const err = await feeds.refreshFeed(feedOf(p.userId, num(id)).id, true); return { error: err }; }
+        if (id) {
+          const f = feedOf(p.userId, num(id));
+          const err = await feeds.refreshFeed(f.id, true);
+          // 0.11.1 F3: and its private feed (a problem there is reported without the address).
+          const pr = privateRowOf(p.userId, f.key);
+          const perr = pr ? await feeds.refreshFeed(pr.id, true) : null;
+          return { error: err ?? (perr ? `Private feed: ${perr}` : null) };
+        }
         await refreshSem.run(() => feeds.refreshAll(60_000, p.userId));
         return { error: null };
       });

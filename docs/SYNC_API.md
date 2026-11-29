@@ -160,7 +160,10 @@ Private feed (0.11.1+): `PUT /subscriptions/:id/private-feed {url | null}` attac
 once to check it is a feed: `400 bad_url`, `422 feed_unreadable`; messages never contain the address). Clients merge the two
 sources with the rules in `src/privatefeed.ts` (`mergeSources`): the private feed always wins (its audio for an episode in both),
 bonus and public-only episodes stay in the one list, an episode keeps the identity (guid, under the public feed URL) it was first
-stored with; twins by guid, then the same enclosure, then the same title (ad-free/premium markers ignored) within 10 days ·
+stored with; twins by guid, then the same enclosure, then the same title (ad-free/premium markers ignored) within 10 days.
+The server also fetches the private feed (kept in its own feed row under a hashed key, deleted when nobody has it attached) so the web
+player shows the same merged list on `GET /podcasts/:id`; its episodes play and save progress under the show's public feed URL and the
+apps' identity. Not merged on the web yet: Home/New, search and Up Next lists show the public episodes only ·
 `podcast:season`/`podcast:episode` (0.11+): episodes carry `numbering` ("Season 2 · Episode 5", using the tags' `name`/`display`; null without those tags); `GET /podcasts/:id` carries `medium` (lower case or null) and `locked` (boolean) ·
 `GET /settings` → `{settings:[{key,value,changedAt,rev,updatedAt,deviceId}]}`, `PUT /settings {values:{key:value}}` (0.10+) ·
 `POST /episodes/played {ids,played}`, `/episodes/:id/progress {positionMs,durationMs,playing,finished,changedAt,clientTime}`, `/subscriptions {url}`, `/refresh {podcastId?}` ·
