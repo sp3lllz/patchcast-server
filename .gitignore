@@ -3,3 +3,7 @@ dist/
 data/
 .env
 *.log
+
+# agent/build session logs never belong in the repo
+*.jsonl
+build-log-*
