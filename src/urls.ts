@@ -37,3 +37,9 @@ export function enclosureKey(url: string): string {
 }
 
 export const httpFallback = (url: string) => (/^https:\/\//i.test(url) ? "http://" + url.slice(8) : null);
+
+/** Directory search can list one feed twice: keep the first listing of each feed (clients key their results by feed). */
+export function uniqueFeeds<T extends { feedUrl: string }>(list: T[]): T[] {
+  const seen = new Set<string>();
+  return list.filter((x) => { const k = feedKey(x.feedUrl); if (seen.has(k)) return false; seen.add(k); return true; });
+}
