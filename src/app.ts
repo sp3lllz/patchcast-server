@@ -12,7 +12,7 @@ import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
 import { declaredVideo, resolveYouTube, showChannel, videoId } from "./youtube.ts";
 import { cleanPrivateFeed, dropOrphanPrivateFeeds, mergeSources, privateFeedOut, privateKey, settingsForBrowser, type KnownEp } from "./privatefeed.ts";
-import { feedKey, normalizeFeedUrl } from "./urls.ts";
+import { feedKey, normalizeFeedUrl, uniqueFeeds } from "./urls.ts";
 import { Accounts } from "./accounts.ts";
 import { OidcClient } from "./oidc.ts";
 import { oidcRoutes } from "./oidc-routes.ts";
@@ -650,7 +650,7 @@ export async function buildApp(o: AppOptions) {
         const r = await safeFetch(u.toString(), { maxBytes: 4 * 1024 * 1024, timeoutMs: 15_000 });
         if (r.status !== 200) throw new FetchError("http", `Search failed (HTTP ${r.status})`);
         const list = JSON.parse(r.bytes.toString("utf8")).results ?? [];
-        return { results: list.filter((x: any) => httpUrl(x.feedUrl)).map((x: any) => ({ title: x.collectionName ?? x.trackName, author: x.artistName, feedUrl: x.feedUrl, image: artUrl(x.artworkUrl100), genre: x.primaryGenreName })) };
+        return { results: uniqueFeeds(list.filter((x: any) => httpUrl(x.feedUrl))).map((x: any) => ({ title: x.collectionName ?? x.trackName, author: x.artistName, feedUrl: x.feedUrl, image: artUrl(x.artworkUrl100), genre: x.primaryGenreName })) };
       });
 
       // ---- import / export
