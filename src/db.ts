@@ -146,6 +146,36 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX ratings_rev ON ratings(user_id, rev);
   `,
+  // 0.11.0: Podcasting 2.0 transcripts. transcripts = the feed's links (JSON); transcript = the fetched, parsed text (JSON), cached.
+  `
+  ALTER TABLE episodes ADD COLUMN transcripts TEXT;
+  ALTER TABLE episodes ADD COLUMN transcript TEXT;
+  ALTER TABLE episodes ADD COLUMN transcript_source TEXT;
+  `,
+  // 0.11.0: podcast:person (JSON lists) for the show and for single episodes (guests).
+  `
+  ALTER TABLE feeds ADD COLUMN persons TEXT;
+  ALTER TABLE episodes ADD COLUMN persons TEXT;
+  `,
+  // 0.11.0: podcast:funding links of the show (JSON).
+  `
+  ALTER TABLE feeds ADD COLUMN funding TEXT;
+  `,
+  // 0.11.0: podcast:guid, the show's identity across feed URL changes.
+  `
+  ALTER TABLE feeds ADD COLUMN guid TEXT;
+  CREATE INDEX feeds_guid ON feeds(guid);
+  `,
+  // 0.11.0: podcast:alternateEnclosure (JSON): other audio qualities and video versions of an episode.
+  `
+  ALTER TABLE episodes ADD COLUMN alternates TEXT;
+  `,
+  // 0.11.0: podcast:season/episode label per episode; podcast:medium and podcast:locked per feed.
+  `
+  ALTER TABLE episodes ADD COLUMN numbering TEXT;
+  ALTER TABLE feeds ADD COLUMN medium TEXT;
+  ALTER TABLE feeds ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate(db: Db) {

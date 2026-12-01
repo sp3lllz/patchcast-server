@@ -4,10 +4,13 @@ import { join } from "node:path";
 import type { Db, Row } from "./db.ts";
 import { decodeXml, parseFeed, parseJsonChapters, httpUrl, normalizeChapters, type Chapter, type ParsedFeed } from "./feed.ts";
 import { parseTag, readTag, sniffImage } from "./id3.ts";
+import { parseTranscript, pickTranscript, transcriptKind, type Transcript } from "./transcript.ts";
 import { FetchError, Semaphore, safeFetch } from "./net.ts";
 import { feedKey, httpFallback } from "./urls.ts";
+import { channelFeedUrl, parseYouTubeFeed, type YouTubeVideo } from "./youtube.ts";
+import { attachedPrivateFeeds, dropOrphanPrivateFeeds } from "./privatefeed.ts";
 
-const FEED_MAX = 40 * 1024 * 1024, ART_MAX = 12 * 1024 * 1024, CHAPTERS_MAX = 4 * 1024 * 1024;
+const FEED_MAX = 40 * 1024 * 1024, ART_MAX = 12 * 1024 * 1024, CHAPTERS_MAX = 4 * 1024 * 1024, TRANSCRIPT_MAX = 8 * 1024 * 1024;
 const ART_CACHE_MAX = 512 * 1024 * 1024;
 
 export interface Log { info(o: any, m?: string): void; warn(o: any, m?: string): void }
@@ -19,8 +22,11 @@ export class Feeds {
   private cacheDir: string;
   private sem = new Semaphore(4);
   private chapterLocks = new Map<number, Promise<Chapter[]>>();
+  private transcriptLocks = new Map<number, Promise<(Transcript & { source: string; language: string | null }) | null>>();
   private artLocks = new Map<string, Promise<{ path: string; mime: string } | null>>();
   private refreshing: Promise<void> | null = null;
+  /** YouTube channel RSS (latest 15 videos), in memory: 6 h when fetched, 30 min after a failure. */
+  private youtube = new Map<string, { at: number; ttl: number; videos: YouTubeVideo[] | null; p?: Promise<YouTubeVideo[] | null> }>();
   private closed = false;
   close() { this.closed = true; }
   /** Called with the feed keys that gained or changed episodes. */
@@ -67,7 +73,8 @@ export class Feeds {
     let inserted = 0, changed = 0;
     this.db.tx(() => {
       this.db.run(`UPDATE feeds SET title=?, author=COALESCE(?,author), description=COALESCE(?,description), image=COALESCE(?,image), link=COALESCE(?,link),
-        etag=?, last_modified=?, fetched_at=?, error=NULL WHERE id=?`, f.title, f.author, f.description, httpUrl(f.image), httpUrl(f.link), etag, lastModified, now, feedId);
+        etag=?, last_modified=?, fetched_at=?, error=NULL, persons=?, funding=?, guid=COALESCE(?,guid), medium=?, locked=? WHERE id=?`, f.title, f.author, f.description, httpUrl(f.image), httpUrl(f.link), etag, lastModified, now,
+        f.persons?.length ? JSON.stringify(f.persons) : null, f.funding?.length ? JSON.stringify(f.funding) : null, f.guid ?? null, f.medium ?? null, f.locked ? 1 : 0, feedId);
       const have = new Map(this.db.all("SELECT guid, hash FROM episodes WHERE feed_id=?", feedId).map((r) => [r.guid, r.hash]));
       const seen = new Set<string>();
       for (const e of f.episodes.slice(0, 10_000)) {
@@ -78,17 +85,23 @@ export class Feeds {
         if (old === hash) continue;
         if (old === undefined) inserted++; else changed++;
         const psc = e.psc.length ? JSON.stringify(e.psc) : null;
+        const transcripts = e.transcripts?.length ? JSON.stringify(e.transcripts) : null;
+        const persons = e.persons?.length ? JSON.stringify(e.persons) : null;
+        const alternates = e.alternates?.length ? JSON.stringify(e.alternates) : null;
         // A changed enclosure or chapter source invalidates cached chapters.
-        this.db.run(`INSERT INTO episodes(feed_id,guid,title,description,audio_url,mime,size,duration_ms,pub_date,image,link,chapters_url,psc,number,season,type,hash,first_seen)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        this.db.run(`INSERT INTO episodes(feed_id,guid,title,description,audio_url,mime,size,duration_ms,pub_date,image,link,chapters_url,psc,number,season,type,hash,first_seen,transcripts,persons,alternates,numbering)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(feed_id,guid) DO UPDATE SET
+            transcript=CASE WHEN transcripts IS NOT excluded.transcripts THEN NULL ELSE transcript END,
+            transcript_source=CASE WHEN transcripts IS NOT excluded.transcripts THEN NULL ELSE transcript_source END,
+            transcripts=excluded.transcripts, persons=excluded.persons, alternates=excluded.alternates, numbering=excluded.numbering,
             chapters=CASE WHEN audio_url IS NOT excluded.audio_url OR chapters_url IS NOT excluded.chapters_url OR psc IS NOT excluded.psc THEN NULL ELSE chapters END,
             chapters_source=CASE WHEN audio_url IS NOT excluded.audio_url OR chapters_url IS NOT excluded.chapters_url OR psc IS NOT excluded.psc THEN NULL ELSE chapters_source END,
             title=excluded.title, description=excluded.description, audio_url=excluded.audio_url, mime=excluded.mime, size=COALESCE(excluded.size,size),
             duration_ms=COALESCE(excluded.duration_ms,duration_ms), pub_date=COALESCE(excluded.pub_date,pub_date), image=excluded.image, link=excluded.link,
             chapters_url=excluded.chapters_url, psc=excluded.psc, number=excluded.number, season=excluded.season, type=excluded.type, hash=excluded.hash`,
           feedId, e.guid, e.title, e.description, e.audioUrl, e.mime, e.size, e.durationMs, e.pubDate, httpUrl(e.image), httpUrl(e.link),
-          httpUrl(e.chaptersUrl), psc, e.number, e.season, e.type, hash, now);
+          httpUrl(e.chaptersUrl), psc, e.number, e.season, e.type, hash, now, transcripts, persons, alternates, e.numbering ?? null);
       }
     });
     return { inserted, changed };
@@ -123,6 +136,10 @@ export class Feeds {
     const run = async () => {
       const rows = this.db.all(`SELECT id FROM feeds f WHERE COALESCE(fetched_at,0)<=? AND EXISTS(SELECT 1 FROM subscriptions s WHERE s.feed_key=f.key AND s.deleted=0 ${userId ? "AND s.user_id=?" : ""})`,
         ...[Date.now() - olderThanMs, ...(userId ? [userId] : [])]);
+      // 0.11.1 F3: private feeds attached to the subscriptions (all of them: there are few, and their rows are per address).
+      if (!this.closed) dropOrphanPrivateFeeds(this.db);
+      const keys = [...attachedPrivateFeeds(this.db).keys()];
+      if (keys.length) rows.push(...this.db.all(`SELECT id FROM feeds WHERE COALESCE(fetched_at,0)<=? AND key IN (${keys.map(() => "?").join(",")})`, Date.now() - olderThanMs, ...keys));
       await Promise.all(rows.map((r) => this.refreshFeed(r.id)));
     };
     if (userId) return run();
@@ -153,6 +170,58 @@ export class Feeds {
       p = this.sem.run(() => this.loadChapters(episodeId)).finally(() => this.chapterLocks.delete(episodeId));
       this.chapterLocks.set(episodeId, p);
     }
+    return p;
+  }
+
+  /** The episode's transcript (podcast:transcript), fetched once and kept; null when it has none or it can't be read. */
+  transcript(episodeId: number): Promise<(Transcript & { source: string; language: string | null }) | null> {
+    let p = this.transcriptLocks.get(episodeId);
+    if (!p) {
+      p = this.sem.run(() => this.loadTranscript(episodeId)).finally(() => this.transcriptLocks.delete(episodeId));
+      this.transcriptLocks.set(episodeId, p);
+    }
+    return p;
+  }
+  private async loadTranscript(id: number): Promise<(Transcript & { source: string; language: string | null }) | null> {
+    const e = this.db.get("SELECT transcripts, transcript, transcript_source FROM episodes WHERE id=?", id);
+    if (!e?.transcripts) return null;
+    if (e.transcript_source) return e.transcript ? JSON.parse(e.transcript) : null;
+    const link = pickTranscript(JSON.parse(e.transcripts));
+    if (!link) { this.db.run("UPDATE episodes SET transcript=NULL, transcript_source='none' WHERE id=?", id); return null; }
+    try {
+      const r = await safeFetch(link.url, { maxBytes: TRANSCRIPT_MAX, timeoutMs: 30_000, allowHosts: this.allow });
+      if (r.status !== 200) throw new FetchError("http", `HTTP ${r.status}`, r.status);
+      const kind = transcriptKind(link.type || r.headers["content-type"], link.url);
+      const t = parseTranscript(decodeXml(r.bytes, r.headers["content-type"]), kind);
+      const out = t.lines.length ? { ...t, source: kind ?? "text", language: link.language } : null;
+      if (!this.closed) this.db.run("UPDATE episodes SET transcript=?, transcript_source=? WHERE id=?", out ? JSON.stringify(out) : null, kind ?? "text", id);
+      return out;
+    } catch (err: any) {
+      this.log.warn({ episode: id, err: err.message }, "transcript failed"); // not cached: tried again next time
+      return null;
+    }
+  }
+
+  /** A channel's latest videos for "Watch on YouTube" (0.11), or null when YouTube can't be reached. No API key: the public RSS. */
+  async youtubeVideos(channel: string, now = Date.now()): Promise<YouTubeVideo[] | null> {
+    const c = this.youtube.get(channel);
+    if (c?.p) return c.p;
+    if (c && now - c.at < c.ttl) return c.videos;
+    const p = (async () => {
+      try {
+        const r = await safeFetch(channelFeedUrl(channel), { maxBytes: 2 * 1024 * 1024, timeoutMs: 10_000, allowHosts: this.allow });
+        if (r.status !== 200) throw new FetchError("http", `HTTP ${r.status}`, r.status);
+        const videos = parseYouTubeFeed(decodeXml(r.bytes, r.headers["content-type"]));
+        this.youtube.set(channel, { at: now, ttl: 6 * 3_600_000, videos });
+        return videos;
+      } catch (err: any) {
+        this.log.warn({ channel, err: err.message }, "youtube channel failed");
+        this.youtube.set(channel, { at: now, ttl: 30 * 60_000, videos: null });
+        return null;
+      }
+    })();
+    this.youtube.set(channel, { at: now, ttl: 0, videos: null, p });
+    if (this.youtube.size > 2000) this.youtube.delete(this.youtube.keys().next().value!);
     return p;
   }
 

@@ -5,9 +5,103 @@ export interface ParsedEpisode {
   guid: string; title: string; description: string | null; audioUrl: string; mime: string | null; size: number | null;
   durationMs: number | null; pubDate: number | null; image: string | null; link: string | null; chaptersUrl: string | null;
   number: number | null; season: number | null; type: string | null; psc: Chapter[];
+  /** podcast:transcript links (0.11); only present when the item has some, so older episodes' change hashes stay the same. */
+  transcripts?: { url: string; type: string; language: string | null; rel: string | null }[];
+  /** podcast:person on the item (0.11); only present when it has some. */
+  persons?: Person[];
+  /** podcast:alternateEnclosure (0.11); only present when it has some. */
+  alternates?: Alternate[];
+  /** podcast:season / podcast:episode label (0.11); only present when the item has those tags. */
+  numbering?: string;
+}
+/** podcast:alternateEnclosure (0.11). Same rules in the apps (Alternates.swift / Alternates.kt). */
+export interface Alternate { type: string; url: string; bitrate: number | null; height: number | null; length: number | null; title: string | null; isDefault: boolean }
+
+/**
+ * type required (lower case); url = the first http(s) podcast:source; bitrate/height/length positive integers or null; title trimmed
+ * (≤ 60) or null; at most 10.
+ */
+export function parseAlternates(els: El[]): Alternate[] {
+  const out: Alternate[] = [];
+  const pos = (s: string | undefined) => { const n = Number(s); return Number.isFinite(n) && n > 0 ? Math.round(n) : null; };
+  for (const e of els) {
+    const type = (e.attrs.type ?? "").trim().toLowerCase();
+    const url = e.children.filter((c) => c.name === "podcast:source").map((c) => httpUrl(c.attrs.uri)).find(Boolean) ?? null;
+    if (!type || !url) continue;
+    const title = decodeEntities(e.attrs.title ?? "").replace(/\s+/g, " ").trim().slice(0, 60) || null;
+    out.push({ type, url, bitrate: pos(e.attrs.bitrate), height: pos(e.attrs.height), length: pos(e.attrs.length), title, isDefault: e.attrs.default === "true" });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+/** The video to offer: the first video alternate, preferring the tallest up to 1080 lines (then the smallest above). */
+export function pickVideo(alts: Alternate[]): Alternate | null {
+  // A YouTube page is not a video file: it is offered as "Watch on YouTube" instead (youtube.ts).
+  const v = alts.filter((a) => a.type.startsWith("video/") && !/^https?:\/\/([^/]+\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)(\/|$)/i.test(a.url));
+  if (!v.length) return null;
+  const ok = v.filter((a) => (a.height ?? 0) <= 1080).sort((a, b) => (b.height ?? 0) - (a.height ?? 0));
+  return ok[0] ?? [...v].sort((a, b) => (a.height ?? 0) - (b.height ?? 0))[0];
 }
 export interface ParsedFeed {
   title: string; description: string | null; author: string | null; image: string | null; link: string | null; episodes: ParsedEpisode[];
+  /** podcast:person at feed level (0.11): the show's regular people; apply to every episode that has none of its own. */
+  persons: Person[];
+  /** podcast:funding (0.11): "Support the show" links. */
+  funding: Funding[];
+  /** podcast:guid (0.11): the show's identity that survives a change of feed URL. */
+  guid: string | null;
+  /** podcast:medium (0.11), lower case, or null. */
+  medium: string | null;
+  /** podcast:locked (0.11): the owner asked other platforms not to import the feed. Shown to nobody; kept for completeness. */
+  locked: boolean;
+}
+
+/** podcast:season / podcast:episode → "Season 2: The Return · Episode 5" style label (0.11). Same rule in the apps. */
+export function numberingLabel(season: { n: number | null; name: string | null } | null, episode: { n: number | null; display: string | null } | null): string | null {
+  const s = season ? season.name || (season.n != null ? `Season ${season.n}` : null) : null;
+  const e = episode ? episode.display || (episode.n != null ? `Episode ${episode.n}` : null) : null;
+  return [s, e].filter(Boolean).join(" · ") || null;
+}
+/** Media other than a plain podcast get a label on the podcast page. */
+export const MEDIUM_LABELS: Record<string, string> = { music: "Music", video: "Video", film: "Film", audiobook: "Audiobook", newsletter: "Newsletter", blog: "Blog", course: "Course" };
+/** podcast:guid: trimmed, lower case, 1–100 characters of letters, digits, "-", "_", ".", ":". Anything else is ignored. */
+export function feedGuid(s: string | null | undefined): string | null {
+  const t = (s ?? "").trim().toLowerCase();
+  return /^[a-z0-9._:-]{1,100}$/.test(t) ? t : null;
+}
+/** podcast:funding (0.11). Same rules in the apps (Funding.swift / Funding.kt). */
+export interface Funding { url: string; text: string }
+
+/** http(s) URL required; label = the feed's text (trimmed, at most 60 characters) or "Support the show"; at most 5, no duplicate URLs. */
+export function parseFunding(els: { attrs: Record<string, string>; text: string }[]): Funding[] {
+  const out: Funding[] = [];
+  for (const e of els) {
+    const url = httpUrl(e.attrs.url);
+    if (!url || out.some((f) => f.url === url)) continue;
+    const t = decodeEntities(e.text).replace(/\s+/g, " ").trim();
+    out.push({ url, text: t ? (t.length > 60 ? t.slice(0, 59).trimEnd() + "…" : t) : "Support the show" });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+/** podcast:person (0.11). Same rules in the apps (Persons.swift / Persons.kt). */
+export interface Person { name: string; role: string; group: string; img: string | null; href: string | null }
+
+/** Name required; role defaults to "host", group to "cast" (lower case); img/href only http(s); at most 30, duplicates dropped. */
+export function parsePersons(els: { attrs: Record<string, string>; text: string }[]): Person[] {
+  const out: Person[] = [], seen = new Set<string>();
+  for (const e of els) {
+    const name = decodeEntities(e.text).replace(/\s+/g, " ").trim().slice(0, 120);
+    if (!name) continue;
+    const role = (e.attrs.role ?? "").trim().toLowerCase() || "host", group = (e.attrs.group ?? "").trim().toLowerCase() || "cast";
+    const key = `${name.toLowerCase()}|${role}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ name, role, group, img: httpUrl(e.attrs.img), href: httpUrl(e.attrs.href) });
+    if (out.length >= 30) break;
+  }
+  return out;
 }
 export class FeedParseError extends Error {}
 
@@ -111,6 +205,9 @@ export function parseFeed(xml: string): ParsedFeed {
       author: txt("itunes:author") ?? author?.children.find((e) => e.name === "name")?.text.trim() ?? null,
       image: attr("itunes:image", "href") ?? txt("logo") ?? txt("icon"),
       link: c.find((e) => e.name === "link" && (e.attrs.rel ?? "alternate") === "alternate")?.attrs.href ?? null, episodes,
+      persons: parsePersons(c.filter((e) => e.name === "podcast:person")),
+      funding: parseFunding(c.filter((e) => e.name === "podcast:funding")),
+      guid: feedGuid(txt("podcast:guid")), ...mediumLocked(txt),
     };
   }
   const rssImg = c.find((e) => e.name === "image")?.children.find((e) => e.name === "url")?.text.trim() ?? null;
@@ -119,6 +216,9 @@ export function parseFeed(xml: string): ParsedFeed {
     author: clean(txt("itunes:author") ?? txt("managingeditor") ?? txt("dc:creator")),
     image: (attr("itunes:image", "href") ?? rssImg ?? attr("media:thumbnail", "url"))?.trim() ?? null,
     link: c.find((e) => e.name === "link" && e.text.trim())?.text.trim() ?? null, episodes,
+    persons: parsePersons(c.filter((e) => e.name === "podcast:person")),
+    funding: parseFunding(c.filter((e) => e.name === "podcast:funding")),
+    guid: feedGuid(txt("podcast:guid")), ...mediumLocked(txt),
   };
 }
 
@@ -157,6 +257,10 @@ function rssItem(item: El): ParsedEpisode | null {
     link: g.text("link"), chaptersUrl: g.attr("podcast:chapters", "url"),
     number: int(g.text("itunes:episode")), season: int(g.text("itunes:season")),
     type: g.text("itunes:episodetype")?.toLowerCase() ?? null,
+    ...transcriptLinks(g.all("podcast:transcript")),
+    ...itemPersons(g.all("podcast:person")),
+    ...itemAlternates(g.all("podcast:alternateenclosure")),
+    ...itemNumbering(g.all("podcast:season")[0], g.all("podcast:episode")[0]),
     psc: normalizeChapters(g.all("psc:chapters").flatMap((e) => e.children).filter((e) => e.name === "psc:chapter").flatMap((e) => {
       const start = parseNpt(e.attrs.start);
       return start == null ? [] : [{ startMs: start, title: decodeEntities(e.attrs.title ?? ""), url: httpUrl(e.attrs.href), image: httpUrl(e.attrs.image) }];
@@ -176,7 +280,41 @@ function atomEntry(item: El): ParsedEpisode | null {
     pubDate: parseDate(g.text("published")) ?? parseDate(g.text("updated")), image: g.attr("itunes:image", "href"),
     link: links.find((l) => (l.attrs.rel ?? "alternate") === "alternate")?.attrs.href ?? null, chaptersUrl: g.attr("podcast:chapters", "url"),
     number: null, season: null, type: g.text("itunes:episodetype")?.toLowerCase() ?? null, psc: [],
+    ...transcriptLinks(g.all("podcast:transcript")),
+    ...itemPersons(g.all("podcast:person")),
+    ...itemAlternates(g.all("podcast:alternateenclosure")),
   };
+}
+
+function mediumLocked(txt: (n: string) => string | null) {
+  const m = (txt("podcast:medium") ?? "").trim().toLowerCase();
+  return { medium: /^[a-z]{2,20}$/.test(m) ? m : null, locked: (txt("podcast:locked") ?? "").trim().toLowerCase() === "yes" };
+}
+
+function itemNumbering(season: El | undefined, episode: El | undefined): { numbering?: string } {
+  const num = (s: string) => { const t = s.trim(); return /^\d{1,6}(\.\d+)?$/.test(t) ? Number(t) : null; };
+  const clean = (s: string | undefined) => (s ? decodeEntities(s).replace(/\s+/g, " ").trim().slice(0, 60) : "") || null;
+  const label = numberingLabel(season ? { n: num(season.text), name: clean(season.attrs.name) } : null,
+    episode ? { n: num(episode.text), display: clean(episode.attrs.display) } : null);
+  return label ? { numbering: label } : {};
+}
+
+function itemAlternates(els: El[]): { alternates?: Alternate[] } {
+  const list = parseAlternates(els);
+  return list.length ? { alternates: list } : {};
+}
+
+function itemPersons(els: El[]): { persons?: Person[] } {
+  const list = parsePersons(els);
+  return list.length ? { persons: list } : {};
+}
+
+function transcriptLinks(els: El[]): { transcripts?: ParsedEpisode["transcripts"] } {
+  const list = els.flatMap((e) => {
+    const url = httpUrl(e.attrs.url);
+    return url ? [{ url, type: (e.attrs.type ?? "").trim().toLowerCase(), language: e.attrs.language?.trim() || null, rel: e.attrs.rel?.trim() || null }] : [];
+  }).slice(0, 10);
+  return list.length ? { transcripts: list } : {};
 }
 
 export const httpUrl = (s: string | null | undefined) => (s && /^https?:\/\//i.test(s.trim()) ? s.trim() : null);

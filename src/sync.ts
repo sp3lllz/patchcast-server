@@ -1,6 +1,8 @@
 import type { Db, Row } from "./db.ts";
 import { enclosureKey, feedKey, normalizeFeedUrl } from "./urls.ts";
 import { cleanSetting, MAX_SETTINGS_PER_USER } from "./settings.ts";
+import { cleanYouTubeSettings } from "./youtube.ts";
+import { cleanPrivateFeed, privateKey } from "./privatefeed.ts";
 
 export interface EpisodeRef { feedUrl: string; guid?: string | null; enclosureUrl?: string | null; title?: string | null; pubDate?: number | null }
 export interface EpisodeChange extends EpisodeRef {
@@ -158,6 +160,8 @@ export class SyncStore {
     const settings = s.settings && typeof s.settings === "object" ? cleanSettings(s.settings) : null;
     const settingsAt = settings ? at(s.settingsChangedAt ?? s.changedAt) : 0;
     if (!s.deleted) this.ensureFeed(key, url, title);
+    // 0.11.1 F3: a private feed attached here gets its own feed row (fetched by the refresher, for the web player).
+    if (typeof settings?.privateFeed === "string") this.ensureFeed(privateKey(settings.privateFeed), settings.privateFeed, null);
     if (!cur) {
       this.db.run(`INSERT INTO subscriptions(user_id,feed_key,feed_url,title,settings,added_at,deleted,changed_at,settings_at,rev,updated_at,device_id)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, userId, key, url, title, JSON.stringify(settings ?? {}), now, s.deleted ? 1 : 0, changedAt, settingsAt, this.bump(userId), now, deviceId);
@@ -215,8 +219,16 @@ export class SyncStore {
     return true;
   }
 
+  /**
+   * The user's rating of a podcast. 0.11: when there is none under this feed's address but the feed has a podcast:guid, the
+   * newest rating of a feed with the same guid counts (the podcast moved to a new feed URL).
+   */
   rating(userId: number, key: string): number {
-    return (this.db.get("SELECT rating FROM ratings WHERE user_id=? AND feed_key=?", userId, key) as Row | undefined)?.rating ?? 0;
+    const r = this.db.get("SELECT rating FROM ratings WHERE user_id=? AND feed_key=?", userId, key) as Row | undefined;
+    if (r) return r.rating;
+    const moved = this.db.get(`SELECT r.rating FROM feeds f JOIN feeds o ON o.guid=f.guid AND o.key<>f.key JOIN ratings r ON r.user_id=? AND r.feed_key=o.key
+      WHERE f.key=? AND f.guid IS NOT NULL ORDER BY r.changed_at DESC LIMIT 1`, userId, key) as Row | undefined;
+    return moved?.rating ?? 0;
   }
 
   /** Every stored setting of a user (resets included, as null). */
@@ -456,6 +468,11 @@ export function cleanSettings(s: Record<string, unknown>): Record<string, unknow
   if (s.retentionMode === null || (typeof s.retentionMode === "string" && ["KEEP_ALL", "KEEP_LATEST", "DELETE_PLAYED"].includes(s.retentionMode))) out.retentionMode = s.retentionMode;
   if (s.retentionKeep === null || (typeof s.retentionKeep === "number" && Number.isInteger(s.retentionKeep) && s.retentionKeep >= 1 && s.retentionKeep <= 100)) out.retentionKeep = s.retentionKeep;
   if (s.newTimeoutDays === null || (typeof s.newTimeoutDays === "number" && Number.isInteger(s.newTimeoutDays) && s.newTimeoutDays >= 0 && s.newTimeoutDays <= 365)) out.newTimeoutDays = s.newTimeoutDays;
+  // 0.11.0: Watch on YouTube — the show's channel and the person's own per-episode links.
+  cleanYouTubeSettings(s, out);
+  // 0.11.1 F3: the private (paid) feed attached to this show. A secret: see privatefeed.ts.
+  const pf = cleanPrivateFeed(s.privateFeed);
+  if (pf !== undefined) out.privateFeed = pf;
   return out;
 }
 

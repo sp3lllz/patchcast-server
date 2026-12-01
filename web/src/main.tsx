@@ -1,6 +1,6 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api, ApiError, BASE, setCsrf, whenUnauthorized, type Chapter, type Episode, type Podcast } from "./api.ts";
+import { api, ApiError, BASE, setCsrf, whenUnauthorized, type Chapter, type Episode, type Person, type Podcast, type Transcript } from "./api.ts";
 import { ago, dataVersion, day, dur, fmt, say, Store, toast, useStore } from "./store.ts";
 import * as P from "./player.ts";
 import { prefs, loadPrefs, setPref, type Prefs } from "./settings.ts";
@@ -108,6 +108,16 @@ function Library() {
   );
 }
 
+/** 0.11.0: podcast:person — the show's hosts, or an episode's guests. Pictures come through the server; names link out when given. */
+const roleName = (r: string) => r ? r[0].toUpperCase() + r.slice(1) : "";
+function People({ list, label }: { list?: Person[]; label: string }) {
+  if (!list?.length) return null;
+  return <ul class="people" aria-label={label}>{list.map((p) => {
+    const body = <>{p.img ? <Art src={p.img} cls="face" /> : <span class="face none" aria-hidden="true">{p.name.slice(0, 1)}</span>}<span><b>{p.name}</b><span class="sub">{roleName(p.role)}</span></span></>;
+    return <li key={p.name + p.role}>{p.href ? <a href={p.href} target="_blank" rel="noopener noreferrer" title={`${p.name} (opens their page)`}>{body}</a> : <span>{body}</span>}</li>;
+  })}</ul>;
+}
+
 /** Feature 6: your own thumbs up / down for a podcast; it stays when you unsubscribe and is there again if you come back. */
 function Rating({ id, value }: { id: number; value: number }) {
   const [v, setV] = useState(value);
@@ -118,6 +128,9 @@ function Rating({ id, value }: { id: number; value: number }) {
     <button class={`btn ${v === -1 ? "on" : ""}`} aria-pressed={v === -1} title="Not for me" onClick={() => set(-1)}>👎 {v === -1 ? "Not for me" : "Dislike"}</button>
   </div>;
 }
+
+/** podcast:medium (0.11): media other than a plain podcast get a label. Same list as the server and apps. */
+const MEDIUM: Record<string, string> = { music: "Music", video: "Video", film: "Film", audiobook: "Audiobook", newsletter: "Newsletter", blog: "Blog", course: "Course" };
 
 function PodcastPage({ id }: { id: number }) {
   const { data: p, error } = useData<Podcast>(`/podcasts/${id}`);
@@ -139,16 +152,18 @@ function PodcastPage({ id }: { id: number }) {
   return (
     <>
       <div class="hero"><Art src={p.image} /><div class="grow">
-        <h1>{p.title}</h1>{p.author && <div class="sub">{p.author}</div>}
+        <h1>{p.title}</h1>{p.author && <div class="sub">{p.author}{p.medium && MEDIUM[p.medium] && <i class="chip">{MEDIUM[p.medium]}</i>}</div>}
+        <People list={p.persons} label="People on this podcast" />
         <Rating id={id} value={p.rating ?? 0} />
         <div class={`pred ${h.late ? "late" : ""}`}><b>{h.head}</b><span>{h.detail}</span></div>
         <div class="actions">
           {p.subscribed ? <button class="btn" onClick={() => confirm(`Unsubscribe from ${p.title}? It will be removed from your other devices too.`) && attempt(async () => { await api("DELETE", `/subscriptions/${id}`); go("/library"); }, "Unsubscribed")}>Unsubscribe</button>
             : <button class="btn primary" onClick={() => attempt(() => api("POST", "/subscriptions", { url: p.feedUrl }), "Subscribed")}>Subscribe</button>}
           <button class="btn" onClick={() => attempt(async () => { const r = await api("POST", "/refresh", { podcastId: id }); if (r.error) throw new Error(r.error); }, "Refreshed")}><Icon n="refresh" /> Refresh</button>
+          {p.funding?.[0] && <a class="btn tonal" href={p.funding[0].url} target="_blank" rel="noopener noreferrer" title={`${p.funding[0].text} (opens the podcast's page)`}>♥ {p.funding[0].text}</a>}
           <label class="check"><input type="checkbox" checked={!!p.settings.exclude} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { exclude: e.currentTarget.checked }))} /> Exclude from New episodes</label>
           <label class="check">Speed <select value={String(p.settings.speed ?? 1)} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { speed: Number(e.currentTarget.value) }))}>{[...new Set([0.8, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, p.settings.speed ?? 1])].sort().map((s) => <option value={String(s)}>{s}×</option>)}</select></label>
-        </div></div></div>
+        </div>{p.subscribed && <><YouTubeChannel p={p} /><PrivateFeed p={p} /></>}</div></div>
       {p.error && <p class="err">Last refresh failed: {p.error}</p>}
       {p.description && <div class={`desc ${more ? "open" : ""}`} onClick={() => setMore(!more)}><Notes html={p.description} /></div>}
       <div class="tabs">
@@ -213,6 +228,45 @@ function ChapterList({ chapters, position, onPick }: { chapters: Chapter[]; posi
     <button key={c.startMs} class={c === cur ? "cur" : ""} onClick={() => onPick(c.startMs)}><Art src={c.image ?? null} cls={c.image ? "" : "hide"} /><span class="grow">{c.title}</span><time>{fmt(c.startMs)}</time></button>))}</div>;
 }
 
+/** 0.11.0: Podcasting 2.0 transcript. Tap a line to play from there; follows the playing position; search within it. */
+function TranscriptView({ ep, position, onSeek }: { ep: Episode; position: number | null; onSeek: (ms: number) => void }) {
+  const { data: t, error } = useData<Transcript>(`/episodes/${ep.id}/transcript`);
+  const [q, setQ] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  const userScrolled = useRef(0);
+  const cur = t?.timed && position !== null ? t.lines.findLastIndex((l) => (l.startMs ?? 0) <= position + 250) : -1;
+  useEffect(() => { // keep the current line in view inside the box, unless the listener is reading elsewhere
+    const b = box.current, c = b?.querySelector<HTMLElement>(".cur");
+    if (!b || !c || q || Date.now() - userScrolled.current < 8000) return;
+    b.scrollTop = c.offsetTop - b.offsetTop - b.clientHeight / 3;
+  }, [cur, q]);
+  if (error) return <p class="sub">{error}</p>;
+  if (!t) return <p class="sub">Loading transcript…</p>;
+  const needle = q.trim().toLowerCase();
+  const shown = t.lines.map((l, i) => [l, i] as const).filter(([l]) => !needle || l.text.toLowerCase().includes(needle) || (l.speaker ?? "").toLowerCase().includes(needle));
+  const mark = (text: string) => {
+    if (!needle) return text;
+    const out: (string | preact.JSX.Element)[] = []; let at = 0, i: number;
+    while ((i = text.toLowerCase().indexOf(needle, at)) >= 0) { out.push(text.slice(at, i), <mark>{text.slice(i, i + needle.length)}</mark>); at = i + needle.length; }
+    return [...out, text.slice(at)];
+  };
+  return <div class="transcript">
+    <input type="search" class="tsearch" placeholder="Search the transcript" aria-label="Search the transcript" value={q} onInput={(e) => setQ(e.currentTarget.value)} />
+    {needle && <p class="sub" role="status">{shown.length ? `${shown.length} ${shown.length === 1 ? "line" : "lines"}` : "No matches"}</p>}
+    {!t.timed && <p class="sub">This transcript has no times, so it doesn't follow playback.</p>}
+    <div class="lines" ref={box} onWheel={() => (userScrolled.current = Date.now())} onTouchMove={() => (userScrolled.current = Date.now())}>
+      {shown.map(([l, i], k) => {
+        // The speaker shows when it changes (always in search results, where lines are out of context).
+        const who = l.speaker && (needle || k === 0 || shown[k - 1][0].speaker !== l.speaker) ? l.speaker : null;
+        const body = <>{who && <b class="speaker">{who}</b>}<span>{mark(l.text)}</span></>;
+        return t.timed && l.startMs !== null
+          ? <button key={i} class={i === cur ? "cur" : ""} aria-current={i === cur ? "true" : undefined} onClick={() => onSeek(l.startMs!)}><time>{fmt(l.startMs)}</time>{body}</button>
+          : <p key={i}>{body}</p>;
+      })}
+    </div>
+  </div>;
+}
+
 function EpisodePage({ id }: { id: number }) {
   const { data: e, error } = useData<Episode>(`/episodes/${id}`);
   const ch = useData<{ chapters: Chapter[]; source: string; image: string | null }>(`/episodes/${id}/chapters`).data;
@@ -224,8 +278,10 @@ function EpisodePage({ id }: { id: number }) {
   return (
     <>
       <div class="hero"><Art src={cur?.image ?? ch?.image ?? e.image} /><div class="grow">
-        <A to={`/podcast/${e.feedId}`} class="sub">{e.podcast}</A><h1>{e.title}</h1>
+        <A to={`/podcast/${e.feedId}`} class="sub">{e.podcast}</A>{e.numbering && <div class="sub numbering">{e.numbering}</div>}<h1>{e.title}</h1>
         <div class="sub">{day(e.pubDate)}{e.durationMs ? ` · ${dur(e.durationMs)}` : ""}{e.positionMs > 0 && !e.played ? ` · at ${fmt(at ?? e.positionMs)}` : ""}{e.played ? " · Played" : ""}{e.lastDevice && !current && e.positionMs > 0 ? ` · last on ${e.lastDevice.name}` : ""}</div>
+        <People list={e.persons} label="People in this episode" />
+        <div class="links">{e.video && <a class="textlink" href={e.video.url} target="_blank" rel="noopener noreferrer">Watch the video{e.video.height ? ` (${e.video.height}p)` : ""}</a>}<YouTubeLinks id={id} /></div>
         <div class="actions">
           <button class="btn primary" onClick={() => (current ? P.toggle() : P.play(id))}><Icon n={playing ? "pause" : "play"} /> {playing ? "Pause" : e.positionMs > 0 && !e.played ? `Resume ${fmt(at ?? e.positionMs)}` : "Play"}</button>
           <button class="btn tonal" onClick={() => P.addToQueue(id, true)}>Play next</button>
@@ -233,10 +289,96 @@ function EpisodePage({ id }: { id: number }) {
           <button class="btn tonal" onClick={() => setPlayed([id], !e.played)}><Icon n="check" /> {e.played ? "Mark unplayed" : "Mark played"}</button>
           {e.link && /^https?:/.test(e.link) && <a class="btn" href={e.link} target="_blank" rel="noopener noreferrer">Website</a>}
         </div></div></div>
-      {ch && ch.chapters.some((c) => !c.hidden) && <section><h2>Chapters ({ch.chapters.filter((c) => !c.hidden).length})</h2><ChapterList chapters={ch.chapters} position={at} onPick={(ms) => P.play(id, ms)} /></section>}
-      <section><h2>Show notes</h2>{e.notes ? <Notes html={e.notes} duration={e.durationMs} onSeek={(ms) => P.play(id, ms)} /> : <p class="sub">No show notes.</p>}</section>
+      <EpisodePanels e={e} chapters={ch?.chapters ?? []} position={at} onSeek={(ms) => P.play(id, ms)} />
     </>
   );
+}
+
+// ------------------------------------------------------------ 0.11.0 F1: Watch on YouTube
+interface YouTubeInfo { youtube: { videoId: string; url: string; source: "manual" | "feed" | "channel" } | null; channel: { id: string; source: string } | null; manual: string | null; checked: boolean }
+const useYouTube = (id: number | null) => useData<YouTubeInfo>(id ? `/episodes/${id}/youtube` : null);
+
+/** Episode page: a small "Watch on YouTube" text link next to the other links, only when a video is matched, plus a quiet way to fix it. */
+function YouTubeLinks({ id }: { id: number }) {
+  const { data: y, reload } = useYouTube(id);
+  const [edit, setEdit] = useState(false), [v, setV] = useState("");
+  const save = (video: string | null) => attempt(async () => { await api("PUT", `/episodes/${id}/youtube`, { video }); setEdit(false); setV(""); reload(); },
+    video === null ? "YouTube video: automatic" : video === "" ? "No YouTube video for this episode" : "YouTube video linked");
+  return <div class="ytlinks">
+    {y?.youtube && <a class="textlink" href={y.youtube.url} target="_blank" rel="noopener noreferrer" title="Opens YouTube">Watch on YouTube</a>}
+    {y && !edit && <button class="textlink quiet" aria-expanded="false" onClick={() => setEdit(true)}>{y.youtube ? "Wrong video?" : "Link a YouTube video…"}</button>}
+    {edit && <form class="ytedit" onSubmit={(e) => { e.preventDefault(); void save(v); }}>
+      <input type="url" required placeholder="https://www.youtube.com/watch?v=…" aria-label="YouTube video link" value={v} onInput={(e) => setV(e.currentTarget.value)} />
+      <button class="btn tonal">Link</button>
+      {y?.manual !== "" && <button type="button" class="btn" onClick={() => save("")}>No video</button>}
+      {y?.manual !== null && <button type="button" class="btn" onClick={() => save(null)}>Automatic</button>}
+      <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
+      <p class="sub">{y?.channel ? "Patchcast looks for this episode in the latest 15 videos of the show's YouTube channel; older episodes need a link here." : "Set the show's YouTube channel on its podcast page, or link this episode's video here."}</p>
+    </form>}
+  </div>;
+}
+
+/** Podcast page: which YouTube channel to look in (automatic = the one the feed links to; off = never). Synced per show. */
+function YouTubeChannel({ p }: { p: Podcast }) {
+  const [edit, setEdit] = useState(false), [v, setV] = useState("");
+  const cur = p.youtubeChannel, set = p.settings.youtubeChannel;
+  const save = (youtubeChannel: string | null) => attempt(async () => { await api("PATCH", `/subscriptions/${p.id}`, { youtubeChannel }); setEdit(false); setV(""); }, "Saved");
+  const label = set === "" ? "YouTube: off" : cur ? `YouTube channel: ${cur.source === "feed" ? "from the feed" : "set by you"}` : "YouTube channel: none";
+  if (!edit) return <button class="textlink quiet" onClick={() => setEdit(true)}>{label}</button>;
+  return <form class="ytedit" onSubmit={(e) => { e.preventDefault(); if (!/youtube\.com\/(channel\/UC|feeds\/videos\.xml\?channel_id=UC)|^UC[\w-]{22}$/.test(v.trim())) { say("Paste the channel's address (youtube.com/channel/UC…)"); return; } void save(v.trim()); }}>
+    <input placeholder="https://www.youtube.com/channel/UC…" aria-label="YouTube channel address" value={v} onInput={(e) => setV(e.currentTarget.value)} />
+    <button class="btn tonal">Save</button>
+    {set !== "" && <button type="button" class="btn" onClick={() => save("")}>Off</button>}
+    {set != null && <button type="button" class="btn" onClick={() => save(null)}>Automatic</button>}
+    <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
+    <p class="sub">Episodes get a "Watch on YouTube" link when a video in this channel has the same title (within a week). @handles can't be used: open the channel, then copy the address from "Share channel".</p>
+  </form>;
+}
+
+/**
+ * 0.11.1 F3: attach the paid/private version of this podcast's feed (Patreon, Supercast, a publisher's members feed…). Always an
+ * explicit action; its address is a secret, so the page only ever shows its host. The apps fetch it and use its ad-free audio.
+ */
+function PrivateFeed({ p }: { p: Podcast }) {
+  const [edit, setEdit] = useState(false), [v, setV] = useState(""), [busy, setBusy] = useState(false);
+  const save = async (url: string | null) => {
+    setBusy(true);
+    await attempt(async () => { await api("PUT", `/subscriptions/${p.id}/private-feed`, { url }); setEdit(false); setV(""); },
+      url ? "Private feed added. Your apps will use its episodes and ad-free audio." : "Private feed removed");
+    setBusy(false);
+  };
+  if (!edit) return <div class="links">{p.privateFeed
+    ? <><span class="sub">Private feed: {p.privateFeed.host}</span><button class="textlink quiet" onClick={() => setEdit(true)}>Replace…</button>
+      <button class="textlink quiet" onClick={() => confirm("Remove the private feed? Its bonus episodes leave this podcast on all your devices and episodes go back to the public audio.") && save(null)}>Remove</button></>
+    : <button class="textlink quiet" onClick={() => setEdit(true)}>Add paid/private feed…</button>}</div>;
+  return <form class="ytedit" onSubmit={(e) => { e.preventDefault(); void save(v.trim()); }}>
+    <input type="url" required autocomplete="off" spellcheck={false} placeholder="Your private RSS address" aria-label="Private feed address" value={v} onInput={(e) => setV(e.currentTarget.value)} />
+    <button class="btn tonal" disabled={busy}>{busy ? "Checking…" : p.privateFeed ? "Replace" : "Add"}</button>
+    <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
+    <p class="sub">Paste the personal feed address your podcast membership gave you (Patreon, Supercast, Memberful and similar offer one; Apple Podcasts and Spotify subscriptions don't). Its episodes join this podcast: the same episodes play the ad-free version, and bonus episodes are added. The address works like a password: it is kept on your server and sent only to your own apps.</p>
+  </form>;
+}
+
+/** Expanded player: an overflow menu that exists only when it has something in it (today: Watch on YouTube). */
+function PlayerMore({ id }: { id: number }) {
+  const y = useYouTube(id).data?.youtube;
+  if (!y) return null;
+  return <details class="more-menu"><summary class="ib" aria-label="More" title="More">⋯</summary>
+    <div class="menu" role="menu"><a role="menuitem" href={y.url} target="_blank" rel="noopener noreferrer">Watch on YouTube</a></div></details>;
+}
+
+/** Show notes, Chapters and Transcript in one segmented control; a tab only appears when the episode has that (0.11.0). */
+function EpisodePanels({ e, chapters, position, onSeek }: { e: Episode; chapters: Chapter[]; position: number | null; onSeek: (ms: number) => void }) {
+  const n = chapters.filter((c) => !c.hidden).length;
+  const tabs = [["notes", "Show notes"], ...(n ? [["chapters", `Chapters (${n})`]] : []), ...(e.hasTranscript ? [["transcript", "Transcript"]] : [])] as [string, string][];
+  const [tab, setTab] = useState("notes");
+  const shown = tabs.some(([k]) => k === tab) ? tab : "notes";
+  return <section>
+    {tabs.length > 1 && <div class="tabs" role="tablist" aria-label="Episode details">{tabs.map(([k, label]) => <button role="tab" aria-selected={shown === k} class={shown === k ? "on" : ""} onClick={() => setTab(k)}>{label}</button>)}</div>}
+    {shown === "chapters" ? <ChapterList chapters={chapters} position={position} onPick={onSeek} />
+      : shown === "transcript" ? <TranscriptView ep={e} position={position} onSeek={onSeek} />
+      : <>{tabs.length === 1 && <h2>Show notes</h2>}{e.notes ? <Notes html={e.notes} duration={e.durationMs} onSeek={onSeek} /> : <p class="sub">No show notes.</p>}</>}
+  </section>;
 }
 
 /** 0.10.0: what was played before sits above Up Next (oldest at the top); the page opens at Up Next, scroll up for history. */
@@ -455,24 +597,27 @@ function Controls() {
 const Speed = () => { const p = useStore(P.player); return <label class="sel" title="Playback speed"><select aria-label="Playback speed" value={String(p.speed)} onChange={(e) => P.setSpeed(Number(e.currentTarget.value))}>{[...new Set([0.8, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, p.speed])].sort((a, b) => a - b).map((s) => <option value={String(s)}>{s}×</option>)}</select></label>; };
 
 /** 0.10.0: Show notes and Chapters sit in the same bar as Speed and Sleep; one panel is shown at a time. */
-const panel = new Store<"notes" | "chapters" | null>(null);
+const panel = new Store<"notes" | "chapters" | "transcript" | null>(null);
 function PlayerBar() {
   const p = useStore(P.player), open = useStore(expanded), pick = useStore(panel);
   if (!p.ep) return null;
   const c = P.chapterAt(p.chapters, p.position), art = c?.image ?? p.art;
   const nChapters = p.chapters.filter((x) => !x.hidden).length;
-  const shown = pick === "chapters" && nChapters ? "chapters" : pick === "notes" || !nChapters ? "notes" : "chapters";
-  const show = (x: "notes" | "chapters") => { panel.set(x); requestAnimationFrame(() => document.getElementById("now-panel")?.scrollIntoView({ behavior: "smooth", block: "start" })); };
+  const hasT = !!p.ep.hasTranscript;
+  const shown = pick === "transcript" && hasT ? "transcript" : pick === "chapters" && nChapters ? "chapters" : pick === "notes" || !nChapters ? "notes" : "chapters";
+  const show = (x: "notes" | "chapters" | "transcript") => { panel.set(x); requestAnimationFrame(() => document.getElementById("now-panel")?.scrollIntoView({ behavior: "smooth", block: "start" })); };
   return (
     <>
       {open && <div class="now" role="dialog" aria-label="Now playing"><div class="inner">
-        <div class="head"><Btn n="down" label="Close player" onClick={() => expanded.set(false)} /><span class="grow" /><A to={`/episode/${p.ep.id}`} class="btn">Episode page</A></div>
+        <div class="head"><Btn n="down" label="Close player" onClick={() => expanded.set(false)} /><span class="grow" /><A to={`/episode/${p.ep.id}`} class="btn">Episode page</A><PlayerMore id={p.ep.id} /></div>
         <div class="cols"><div class="left"><Art src={art} cls="huge" /><h2>{p.ep.title}</h2><div class="sub">{p.ep.podcast}</div>{c && !c.hidden && <div class="chapter">{c.title}</div>}<Seek /><Controls />
           <div class="extras toolbar"><Speed /><SleepMenu />
             <button class={`btn ${shown === "notes" ? "on" : ""}`} aria-pressed={shown === "notes"} aria-controls="now-panel" aria-label="Show notes" onClick={() => show("notes")}>Notes</button>
             {nChapters > 0 && <button class={`btn ${shown === "chapters" ? "on" : ""}`} aria-pressed={shown === "chapters"} aria-controls="now-panel" aria-label={`Chapters, ${nChapters}`} onClick={() => show("chapters")}>Chapters {nChapters}</button>}
+            {hasT && <button class={`btn ${shown === "transcript" ? "on" : ""}`} aria-pressed={shown === "transcript"} aria-controls="now-panel" onClick={() => show("transcript")}>Transcript</button>}
             </div><div class="extras"><Volume /></div>{p.via === "proxy" && <div class="sub">Streaming through your server</div>}<Err m={p.error} /></div>
-          <div class="right" id="now-panel">{shown === "chapters" ? <><h3>Chapters ({nChapters})</h3><ChapterList chapters={p.chapters} position={p.position} onPick={P.seek} /></>
+          <div class="right" id="now-panel">{shown === "transcript" ? <><h3>Transcript</h3><TranscriptView ep={p.ep} position={p.position} onSeek={P.seek} /></>
+            : shown === "chapters" ? <><h3>Chapters ({nChapters})</h3><ChapterList chapters={p.chapters} position={p.position} onPick={P.seek} /></>
             : <><h3>Show notes</h3><Notes html={p.ep.notes ?? ""} duration={p.duration} onSeek={P.seek} /></>}</div></div></div></div>}
       <div class="player"><div class="info" onClick={() => expanded.set(!open)} role="button" tabIndex={0} aria-label="Open player" onKeyDown={(e) => e.key === "Enter" && expanded.set(!open)}><Art src={art} /><div class="grow"><b>{p.ep.title}</b><span class="sub">{p.error ?? (c && !c.hidden ? c.title : p.ep.podcast)}</span></div></div>
         <div class="mid"><Controls /><Seek /></div><div class="extras"><Speed /><SleepMenu /><Volume /></div></div>
