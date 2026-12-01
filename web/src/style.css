@@ -78,3 +78,4 @@ form.inline { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; } form.inlin
 .more-menu .menu a { display:block; padding:10px 12px; border-radius:8px; color:inherit; text-decoration:none; }
 .more-menu .menu a:hover, .more-menu .menu a:focus-visible { background:var(--card2); }
 .ytlinks { display:contents; }
+.code { font:700 1.15rem ui-monospace, monospace; letter-spacing:.12em; } form.inline input[aria-label="Code shown on your TV"] { font:600 1.2rem ui-monospace, monospace; letter-spacing:.12em; text-transform:uppercase; max-width:14ch; }
