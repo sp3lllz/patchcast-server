@@ -31,6 +31,6 @@ export interface Podcast {
   id: number; feedUrl: string; title: string; author: string | null; image: string | null; error: string | null; total: number; unplayed: number;
   settings: { speed?: number | null; priority?: number; exclude?: boolean; autoQueue?: boolean | null; youtubeChannel?: string | null }; youtubeChannel?: { id: string; source: string } | null; privateFeed?: { host: string } | null; releases: [number, string | null][]; rating?: number; description?: string; episodes?: Episode[]; subscribed?: boolean; link?: string | null; persons?: Person[]; funding?: { url: string; text: string }[]; medium?: string | null;
 }
-export interface Person { name: string; role: string; group: string; img: string | null; href: string | null }
+export interface Person { name: string; role: string; group: string; img: string | null; href: string | null; /** the feed's own picture address (0.11.4) */ imgUrl?: string | null }
 export interface TranscriptLine { startMs: number | null; endMs: number | null; speaker: string | null; text: string }
 export interface Transcript { timed: boolean; lines: TranscriptLine[]; source: string; language: string | null }

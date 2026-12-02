@@ -18,6 +18,7 @@ import { OidcClient } from "./oidc.ts";
 import { oidcRoutes } from "./oidc-routes.ts";
 import { Pairings, formatUserCode } from "./pairing.ts";
 import { parseOpml, writeOpml } from "./opml.ts";
+import { peopleIndex, personShows, type PeopleSource, type PersonRef } from "./people.ts";
 
 const COOKIE = "patchcast_session";
 type Req = FastifyRequest & { principal?: Principal };
@@ -229,7 +230,8 @@ export async function buildApp(o: AppOptions) {
     throw new AuthError(404, "not_found", "Episode not found");
   };
   /** podcast:person lists with their pictures through the art proxy (0.11). An episode without its own uses the show's. */
-  const personsOut = (json: string | null | undefined) => (json ? (JSON.parse(json) as any[]) : []).map((p) => ({ ...p, img: artUrl(p.img) }));
+  // `imgUrl` keeps the feed's own picture address (0.11.4): it identifies the person when their page is asked for (/api/v1/people/shows).
+  const personsOut = (json: string | null | undefined) => (json ? (JSON.parse(json) as any[]) : []).map((p) => ({ ...p, imgUrl: p.img ?? null, img: artUrl(p.img) }));
   const ref = (e: Row) => ({ feedUrl: e.feed_url as string, guid: e.guid as string, enclosureUrl: (e.pub_audio_url ?? e.audio_url) as string, title: e.title as string, pubDate: e.pub_date as number | null });
 
   // ------------------------------------------------------------ public routes
@@ -449,6 +451,28 @@ export async function buildApp(o: AppOptions) {
           youtubeChannel: showChannel(JSON.parse(f.settings).youtubeChannel, f.link),
           episodes: (() => { const pr = privateRowOf(u, f.key); return pr ? mergedShow(u, f, pr) : db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, u, f.id); })().map(ep),
         };
+      });
+      // 0.11.4: people (podcast:person) across the user's own library. Derived from the feeds, nothing stored or synced.
+      const peopleSources = (u: number): PeopleSource[] => {
+        const feedsOf = db.all(`SELECT f.id, f.title, f.image, f.persons, s.title s_title, f.url FROM subscriptions s JOIN feeds f ON f.key=s.feed_key
+          WHERE s.user_id=? AND s.deleted=0`, u);
+        const eps = new Map<number, PersonRef[][]>();
+        for (const r of db.all(`SELECT e.feed_id, e.persons FROM episodes e JOIN feeds f ON f.id=e.feed_id JOIN subscriptions s ON s.feed_key=f.key
+          WHERE s.user_id=? AND s.deleted=0 AND e.persons IS NOT NULL`, u)) {
+          const list = eps.get(r.feed_id) ?? [];
+          list.push(JSON.parse(r.persons));
+          eps.set(r.feed_id, list);
+        }
+        return feedsOf.map((f) => ({ podcastId: f.id, title: f.title ?? f.s_title ?? f.url, image: f.image, persons: f.persons ? JSON.parse(f.persons) : [], episodePersons: eps.get(f.id) ?? [] }));
+      };
+      a.get("/api/v1/people", async (req) => ({ people: peopleIndex(peopleSources(P(req).userId)).map((p) => ({ ...p, imgUrl: p.img, img: artUrl(p.img) })) }));
+      a.get("/api/v1/people/shows", async (req) => {
+        const q = req.query as Record<string, string | undefined>;
+        const name = (q.name ?? "").trim();
+        if (!name || name.length > 200) throw new AuthError(400, "bad_request", "Expected a name");
+        const person: PersonRef = { name, role: q.role, img: q.img || null, href: q.href || null };
+        const from = q.from ? num(q.from, "from") : null;
+        return { shows: personShows(person, peopleSources(P(req).userId), from).map(({ image, ...s }) => ({ ...s, image: artUrl(image) })) };
       });
       a.get("/api/v1/episodes/:id", async (req) => {
         const u = P(req).userId, e = episodeOf(u, num((req.params as any).id));

@@ -108,14 +108,38 @@ function Library() {
   );
 }
 
-/** 0.11.0: podcast:person — the show's hosts, or an episode's guests. Pictures come through the server; names link out when given. */
+/**
+ * podcast:person — the show's hosts, or an episode's guests, near the top of the page. Pictures come through the server.
+ * 0.11.4: each person opens their page (the shows in this library they are on); their website moved there.
+ */
 const roleName = (r: string) => r ? r[0].toUpperCase() + r.slice(1) : "";
-function People({ list, label }: { list?: Person[]; label: string }) {
+const personLink = (p: Person, from: number) => "/person?" + new URLSearchParams({ name: p.name, role: p.role, from: String(from), ...(p.href ? { href: p.href } : {}), ...(p.imgUrl ? { img: p.imgUrl } : {}), ...(p.img ? { face: p.img } : {}) });
+const Face = ({ p }: { p: { name: string; img: string | null } }) => p.img ? <Art src={p.img} cls="face" /> : <span class="face none" aria-hidden="true">{p.name.slice(0, 1)}</span>;
+function People({ list, label, from }: { list?: Person[]; label: string; from: number }) {
   if (!list?.length) return null;
-  return <ul class="people" aria-label={label}>{list.map((p) => {
-    const body = <>{p.img ? <Art src={p.img} cls="face" /> : <span class="face none" aria-hidden="true">{p.name.slice(0, 1)}</span>}<span><b>{p.name}</b><span class="sub">{roleName(p.role)}</span></span></>;
-    return <li key={p.name + p.role}>{p.href ? <a href={p.href} target="_blank" rel="noopener noreferrer" title={`${p.name} (opens their page)`}>{body}</a> : <span>{body}</span>}</li>;
-  })}</ul>;
+  const heading = list.every((p) => p.role === "host") ? (list.length === 1 ? "Host" : "Hosts") : "People";
+  return <div class="peoplebox"><div class="label" aria-hidden="true">{heading}</div><ul class="people" aria-label={label}>{list.map((p) =>
+    <li key={p.name + p.role}><A to={personLink(p, from)} title={`Podcasts in your library with ${p.name}`}><Face p={p} /><span><b>{p.name}</b><span class="sub">{roleName(p.role)}</span></span></A></li>)}</ul></div>;
+}
+
+/** 0.11.4: a person's page — every show in the user's own library they are on (no outside lookup); name-only matches apart. */
+interface PersonShow { podcastId: number; title: string; image: string | null; match: "same" | "maybe"; roles: string[]; episodeCount: number; summary: string }
+function PersonPage() {
+  const q = new URLSearchParams(location.search);
+  const name = q.get("name") ?? "", href = q.get("href");
+  const api_q = new URLSearchParams({ name, role: q.get("role") ?? "host", ...(q.get("from") ? { from: q.get("from")! } : {}), ...(href ? { href } : {}), ...(q.get("img") ? { img: q.get("img")! } : {}) });
+  const { data, error } = useData<{ shows: PersonShow[] }>(name ? `/people/shows?${api_q}` : null);
+  const same = data?.shows.filter((s) => s.match === "same") ?? [], maybe = data?.shows.filter((s) => s.match === "maybe") ?? [];
+  const rows = (l: PersonShow[]) => <div class="list">{l.map((s) => <A to={`/podcast/${s.podcastId}`} class="row" key={s.podcastId}><Art src={s.image} /><div class="grow"><b>{s.title}</b>{s.summary && <div class="sub">{s.summary}</div>}</div></A>)}</div>;
+  return <>
+    <div class="hero person"><Face p={{ name, img: q.get("face") }} /><div class="grow"><h1>{name}</h1><div class="sub">{roleName(q.get("role") ?? "host")}</div>
+      {href && /^https?:\/\//i.test(href) && <div class="links"><a class="textlink" href={href} target="_blank" rel="noopener noreferrer">Website</a></div>}</div></div>
+    <Err m={error} />
+    {data && !data.shows.length && <Empty>No podcast in your library lists {name}.</Empty>}
+    {same.length > 0 && <><h2>In your library</h2>{rows(same)}</>}
+    {maybe.length > 0 && <><h2>{same.length ? "May be the same person" : "In your library"}</h2>{rows(maybe)}
+      <p class="sub">{same.length ? "Same name, but the feeds don't confirm it is the same person." : "These feeds give the same name but no page or picture to confirm it is the same person."}</p></>}
+  </>;
 }
 
 /** Feature 6: your own thumbs up / down for a podcast; it stays when you unsubscribe and is there again if you come back. */
@@ -153,7 +177,7 @@ function PodcastPage({ id }: { id: number }) {
     <>
       <div class="hero"><Art src={p.image} /><div class="grow">
         <h1>{p.title}</h1>{p.author && <div class="sub">{p.author}{p.medium && MEDIUM[p.medium] && <i class="chip">{MEDIUM[p.medium]}</i>}</div>}
-        <People list={p.persons} label="People on this podcast" />
+        <People list={p.persons} label="People on this podcast" from={id} />
         <Rating id={id} value={p.rating ?? 0} />
         <div class={`pred ${h.late ? "late" : ""}`}><b>{h.head}</b><span>{h.detail}</span></div>
         <div class="actions">
@@ -280,7 +304,7 @@ function EpisodePage({ id }: { id: number }) {
       <div class="hero"><Art src={cur?.image ?? ch?.image ?? e.image} /><div class="grow">
         <A to={`/podcast/${e.feedId}`} class="sub">{e.podcast}</A>{e.numbering && <div class="sub numbering">{e.numbering}</div>}<h1>{e.title}</h1>
         <div class="sub">{day(e.pubDate)}{e.durationMs ? ` · ${dur(e.durationMs)}` : ""}{e.positionMs > 0 && !e.played ? ` · at ${fmt(at ?? e.positionMs)}` : ""}{e.played ? " · Played" : ""}{e.lastDevice && !current && e.positionMs > 0 ? ` · last on ${e.lastDevice.name}` : ""}</div>
-        <People list={e.persons} label="People in this episode" />
+        <People list={e.persons} label="People in this episode" from={e.feedId} />
         <div class="links">{e.video && <a class="textlink" href={e.video.url} target="_blank" rel="noopener noreferrer">Watch the video{e.video.height ? ` (${e.video.height}p)` : ""}</a>}<YouTubeLinks id={id} /></div>
         <div class="actions">
           <button class="btn primary" onClick={() => (current ? P.toggle() : P.play(id))}><Icon n={playing ? "pause" : "play"} /> {playing ? "Pause" : e.positionMs > 0 && !e.played ? `Resume ${fmt(at ?? e.positionMs)}` : "Play"}</button>
@@ -693,7 +717,7 @@ function App() {
   if (m === null) return <SignIn />;
   const nav = [["/", "home", "Home"], ["/library", "grid", "Library"], ["/queue", "queue", "Up Next"], ["/add", "add", "Add"], ["/settings", "gear", "Settings"]];
   const id = Number(p.split("/")[2]);
-  const page = p.startsWith("/podcast/") ? <PodcastPage id={id} key={p} /> : p.startsWith("/episode/") ? <EpisodePage id={id} key={p} /> : p === "/library" ? <Library /> : p === "/queue" ? <Queue /> : p === "/add" ? <Add /> : p === "/settings" ? <Settings /> : p === "/pair" ? <Pair /> : <Home />;
+  const page = p.startsWith("/podcast/") ? <PodcastPage id={id} key={p} /> : p.startsWith("/episode/") ? <EpisodePage id={id} key={p} /> : p === "/library" ? <Library /> : p === "/queue" ? <Queue /> : p === "/add" ? <Add /> : p === "/settings" ? <Settings /> : p === "/pair" ? <Pair /> : p.startsWith("/person") ? <PersonPage key={location.search} /> : <Home />;
   return <div class={`shell ${pl.ep ? "has-player" : ""}`}><nav><A to="/" class="brand"><img src={`${BASE}/icon.svg`} alt="" /><b>Patchcast</b></A>{nav.map(([to, n, l]) => <A to={to} class={`item ${p === to ? "on" : ""}`} key={to}><Icon n={n} /><span>{l}</span></A>)}</nav>
     <main><Banner />{page}</main><PlayerBar />{msg && <div class="toast" role="status">{msg}</div>}</div>;
 }

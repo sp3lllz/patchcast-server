@@ -158,7 +158,13 @@ progress made elsewhere. Back off exponentially on errors; keep changes until a 
 `GET /shuffle?exclude=<episodeId>` (0.10+) → `{episode}` a weighted random episode of a subscribed podcast ·
 `GET /history?limit=50` (0.10+) → `{episodes}` most recently played first, queued ones left out ·
 `GET /episodes/:id/transcript` (0.11+) → `{timed, lines:[{startMs,endMs,speaker,text}], source:"vtt"|"srt"|"json"|"html"|"text", language}` from the feed's `podcast:transcript` (best link: VTT, SRT, JSON, HTML, text; fetched once, then cached); `404 no_transcript` when the episode has none or it can't be read. Episodes carry `hasTranscript` ·
-`podcast:person` (0.11+): `GET /podcasts/:id` and `GET /episodes/:id` carry `persons:[{name,role,group,img,href}]` (role/group lower case, default `host`/`cast`; `img` through the art proxy; an episode without its own people gets the show's) ·
+`podcast:person` (0.11+): `GET /podcasts/:id` and `GET /episodes/:id` carry `persons:[{name,role,group,img,href,imgUrl}]` (role/group lower case, default `host`/`cast`; `img` through the art proxy, `imgUrl` (0.11.4+) the feed's own picture address; an episode without its own people gets the show's) ·
+People (0.11.4+, derived from the feeds of the user's own library; nothing stored or synced, no outside lookup):
+`GET /people` → `{people:[{name,role,img,imgUrl,href,shows}]}` one entry per person (same page, else same name + picture; name-only entries kept apart), most shows first ·
+`GET /people/shows?name=&role=&href=&img=<imgUrl>&from=<podcastId>` → `{shows:[{podcastId,title,image,match:"same"|"maybe",roles:["Host"],episodeCount,summary}]}`
+(`400` without a name). Matching (`src/people.ts`, same rules in the apps): the same `href` (scheme, `www.`, trailing slash, fragment and host case ignored) = same
+person; same name (case/spacing ignored) and the same picture, unless they have two different pages = same; same name otherwise = `maybe` ("may be the same
+person", never merged silently). `from` = the show the person was opened from (counts as `same`). Order: same, then shows they host, then title ·
 `podcast:funding` (0.11+): `GET /podcasts/:id` carries `funding:[{url,text}]` (http(s) only, text defaults to "Support the show", at most 5) ·
 `podcast:guid` (0.11+): `GET /podcasts/:id` carries `guid` (lower case, or null). A podcast with no rating of its own shows the newest rating of a feed with the same guid (it moved to a new address); sync records stay keyed by feed URL ·
 `podcast:alternateEnclosure` (0.11+): `GET /episodes/:id` carries `alternates:[{type,url,bitrate,height,length,title,isDefault}]` (first http(s) source each, at most 10) and `video` (the version to offer: tallest up to 1080 lines, or null) ·
