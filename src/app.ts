@@ -199,7 +199,8 @@ export async function buildApp(o: AppOptions) {
       ...pubRows.map((r) => ({ guid: r.guid, title: r.title, pubDate: r.pub_date, audioUrl: r.audio_url, fromPrivate: false })),
       ...db.all("SELECT guid, title, pub_date, enclosure_url FROM episode_state WHERE user_id=? AND feed_key=?", userId, pub.key)
         .filter((s) => !pubGuids.has(s.guid)).map((s) => ({ guid: s.guid, title: s.title ?? "", pubDate: s.pub_date, audioUrl: s.enclosure_url ?? "",
-          fromPrivate: !bootGuids.has(s.guid), fromBootleg: bootGuids.has(s.guid) })),
+          // Only a show with a private feed can have private identities; without one, unrelated old state rows must not attract twins.
+          fromPrivate: !!priv && !bootGuids.has(s.guid), fromBootleg: bootGuids.has(s.guid) })),
     ];
     const privList = !priv ? [] : priv.error && !privRows.length ? null : privRows.map((r) => asM(r, "privRow"));
     const merged = mergeSources<M>(known, adoptIdentities(pubRows.map((r) => asM(r, "pubRow")), known), privList && adoptIdentities(privList, known),
