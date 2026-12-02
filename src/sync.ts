@@ -162,6 +162,7 @@ export class SyncStore {
     if (!s.deleted) this.ensureFeed(key, url, title);
     // 0.11.1 F3: a private feed attached here gets its own feed row (fetched by the refresher, for the web player).
     if (typeof settings?.privateFeed === "string") this.ensureFeed(privateKey(settings.privateFeed), settings.privateFeed, null);
+    if (typeof settings?.bootlegFeed === "string") this.ensureFeed(privateKey(settings.bootlegFeed), settings.bootlegFeed, null); // 0.11.4
     if (!cur) {
       this.db.run(`INSERT INTO subscriptions(user_id,feed_key,feed_url,title,settings,added_at,deleted,changed_at,settings_at,rev,updated_at,device_id)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, userId, key, url, title, JSON.stringify(settings ?? {}), now, s.deleted ? 1 : 0, changedAt, settingsAt, this.bump(userId), now, deviceId);
@@ -473,6 +474,10 @@ export function cleanSettings(s: Record<string, unknown>): Record<string, unknow
   // 0.11.1 F3: the private (paid) feed attached to this show. A secret: see privatefeed.ts.
   const pf = cleanPrivateFeed(s.privateFeed);
   if (pf !== undefined) out.privateFeed = pf;
+  // 0.11.4: the bootleg (early, unedited) feed and its mode. Same secrecy as the private feed.
+  const bf = cleanPrivateFeed(s.bootlegFeed);
+  if (bf !== undefined) out.bootlegFeed = bf;
+  if (s.bootlegMode === null || s.bootlegMode === "monitor" || s.bootlegMode === "listen") out.bootlegMode = s.bootlegMode;
   return out;
 }
 

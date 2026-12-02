@@ -158,7 +158,13 @@ progress made elsewhere. Back off exponentially on errors; keep changes until a 
 `GET /shuffle?exclude=<episodeId>` (0.10+) → `{episode}` a weighted random episode of a subscribed podcast ·
 `GET /history?limit=50` (0.10+) → `{episodes}` most recently played first, queued ones left out ·
 `GET /episodes/:id/transcript` (0.11+) → `{timed, lines:[{startMs,endMs,speaker,text}], source:"vtt"|"srt"|"json"|"html"|"text", language}` from the feed's `podcast:transcript` (best link: VTT, SRT, JSON, HTML, text; fetched once, then cached); `404 no_transcript` when the episode has none or it can't be read. Episodes carry `hasTranscript` ·
-`podcast:person` (0.11+): `GET /podcasts/:id` and `GET /episodes/:id` carry `persons:[{name,role,group,img,href}]` (role/group lower case, default `host`/`cast`; `img` through the art proxy; an episode without its own people gets the show's) ·
+`podcast:person` (0.11+): `GET /podcasts/:id` and `GET /episodes/:id` carry `persons:[{name,role,group,img,href,imgUrl}]` (role/group lower case, default `host`/`cast`; `img` through the art proxy, `imgUrl` (0.11.4+) the feed's own picture address; an episode without its own people gets the show's) ·
+People (0.11.4+, derived from the feeds of the user's own library; nothing stored or synced, no outside lookup):
+`GET /people` → `{people:[{name,role,img,imgUrl,href,shows}]}` one entry per person (same page, else same name + picture; name-only entries kept apart), most shows first ·
+`GET /people/shows?name=&role=&href=&img=<imgUrl>&from=<podcastId>` → `{shows:[{podcastId,title,image,match:"same"|"maybe",roles:["Host"],episodeCount,summary}]}`
+(`400` without a name). Matching (`src/people.ts`, same rules in the apps): the same `href` (scheme, `www.`, trailing slash, fragment and host case ignored) = same
+person; same name (case/spacing ignored) and the same picture, unless they have two different pages = same; same name otherwise = `maybe` ("may be the same
+person", never merged silently). `from` = the show the person was opened from (counts as `same`). Order: same, then shows they host, then title ·
 `podcast:funding` (0.11+): `GET /podcasts/:id` carries `funding:[{url,text}]` (http(s) only, text defaults to "Support the show", at most 5) ·
 `podcast:guid` (0.11+): `GET /podcasts/:id` carries `guid` (lower case, or null). A podcast with no rating of its own shows the newest rating of a feed with the same guid (it moved to a new address); sync records stay keyed by feed URL ·
 `podcast:alternateEnclosure` (0.11+): `GET /episodes/:id` carries `alternates:[{type,url,bitrate,height,length,title,isDefault}]` (first http(s) source each, at most 10) and `video` (the version to offer: tallest up to 1080 lines, or null) ·
@@ -176,6 +182,19 @@ stored with; twins by guid, then the same enclosure, then the same title (ad-fre
 The server also fetches the private feed (kept in its own feed row under a hashed key, deleted when nobody has it attached) so the web
 player shows the same merged list on `GET /podcasts/:id`; its episodes play and save progress under the show's public feed URL and the
 apps' identity. Not merged on the web yet: Home/New, search and Up Next lists show the public episodes only ·
+Bootleg feed (0.11.4+): a show's early, unedited members' recording. Per-show settings `bootlegFeed` (address, a secret like
+`privateFeed`: only apps get it through sync; browsers see `bootlegFeed:{host,mode}` on `GET /library` and `GET /podcasts/:id`) and
+`bootlegMode` (`"monitor"` default = listed, marked, notified, never auto-queued/downloaded by the apps; `"listen"` = normal auto rules;
+null when removed). `PUT /subscriptions/:id/bootleg-feed {url | null, mode?}` attaches/replaces/removes it (read once: `400 bad_url`,
+`422 feed_unreadable`, never echoing the address), `{mode}` alone changes the mode (`409 no_bootleg_feed` without one).
+`GET /podcasts/:id/bootleg` → `{bootlegFeed, episodes}` the bootleg episodes with no edited version yet. Precedence per episode:
+paid > public > bootleg (`src/bootleg.ts`, same rules in the apps): a bootleg episode with a twin (guid, then audio URL, then title
+with "unedited"/"bootleg"/"live stream" markers ignored, within 10 days) adds nothing; one without is listed in `GET /podcasts/:id`
+with `bootleg: true`, presented as the show's episode (progress under the show's feed URL and its identity); bootleg-only episodes
+older than 14 days are not brought in unless the person has state for them. An episode keeps the identity it was first stored with.
+Positions never carry between cuts: when the edited episode replaces a bootleg the person had started, the apps reset the position to 0
+(a normal, newer progress change) and show a note; a finished one stays played. The server refreshes the bootleg feed in its own
+feed row (hashed key, deleted when nobody has it attached, and with the account) ·
 `podcast:season`/`podcast:episode` (0.11+): episodes carry `numbering` ("Season 2 · Episode 5", using the tags' `name`/`display`; null without those tags); `GET /podcasts/:id` carries `medium` (lower case or null) and `locked` (boolean) ·
 `GET /settings` → `{settings:[{key,value,changedAt,rev,updatedAt,deviceId}]}`, `PUT /settings {values:{key:value}}` (0.10+) ·
 `POST /episodes/played {ids,played}`, `/episodes/:id/progress {positionMs,durationMs,playing,finished,changedAt,clientTime}`, `/subscriptions {url}`, `/refresh {podcastId?}` ·
