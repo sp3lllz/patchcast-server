@@ -80,3 +80,6 @@ form.inline { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; } form.inlin
 .more-menu .menu a:hover, .more-menu .menu a:focus-visible { background:var(--card2); }
 .ytlinks { display:contents; }
 .code { font:700 1.15rem ui-monospace, monospace; letter-spacing:.12em; } form.inline input[aria-label="Code shown on your TV"] { font:600 1.2rem ui-monospace, monospace; letter-spacing:.12em; text-transform:uppercase; max-width:14ch; }
+
+/* 0.11.4: an episode whose audio is the show's bootleg (early, unedited) recording */
+.bootleg { font-style:normal; font-size:.7rem; font-weight:800; letter-spacing:.05em; text-transform:uppercase; color:var(--late); border:1px solid currentColor; border-radius:999px; padding:0 6px; vertical-align:1px; }

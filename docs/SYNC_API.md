@@ -182,6 +182,19 @@ stored with; twins by guid, then the same enclosure, then the same title (ad-fre
 The server also fetches the private feed (kept in its own feed row under a hashed key, deleted when nobody has it attached) so the web
 player shows the same merged list on `GET /podcasts/:id`; its episodes play and save progress under the show's public feed URL and the
 apps' identity. Not merged on the web yet: Home/New, search and Up Next lists show the public episodes only ·
+Bootleg feed (0.11.4+): a show's early, unedited members' recording. Per-show settings `bootlegFeed` (address, a secret like
+`privateFeed`: only apps get it through sync; browsers see `bootlegFeed:{host,mode}` on `GET /library` and `GET /podcasts/:id`) and
+`bootlegMode` (`"monitor"` default = listed, marked, notified, never auto-queued/downloaded by the apps; `"listen"` = normal auto rules;
+null when removed). `PUT /subscriptions/:id/bootleg-feed {url | null, mode?}` attaches/replaces/removes it (read once: `400 bad_url`,
+`422 feed_unreadable`, never echoing the address), `{mode}` alone changes the mode (`409 no_bootleg_feed` without one).
+`GET /podcasts/:id/bootleg` → `{bootlegFeed, episodes}` the bootleg episodes with no edited version yet. Precedence per episode:
+paid > public > bootleg (`src/bootleg.ts`, same rules in the apps): a bootleg episode with a twin (guid, then audio URL, then title
+with "unedited"/"bootleg"/"live stream" markers ignored, within 10 days) adds nothing; one without is listed in `GET /podcasts/:id`
+with `bootleg: true`, presented as the show's episode (progress under the show's feed URL and its identity); bootleg-only episodes
+older than 14 days are not brought in unless the person has state for them. An episode keeps the identity it was first stored with.
+Positions never carry between cuts: when the edited episode replaces a bootleg the person had started, the apps reset the position to 0
+(a normal, newer progress change) and show a note; a finished one stays played. The server refreshes the bootleg feed in its own
+feed row (hashed key, deleted when nobody has it attached, and with the account) ·
 `podcast:season`/`podcast:episode` (0.11+): episodes carry `numbering` ("Season 2 · Episode 5", using the tags' `name`/`display`; null without those tags); `GET /podcasts/:id` carries `medium` (lower case or null) and `locked` (boolean) ·
 `GET /settings` → `{settings:[{key,value,changedAt,rev,updatedAt,deviceId}]}`, `PUT /settings {values:{key:value}}` (0.10+) ·
 `POST /episodes/played {ids,played}`, `/episodes/:id/progress {positionMs,durationMs,playing,finished,changedAt,clientTime}`, `/subscriptions {url}`, `/refresh {podcastId?}` ·

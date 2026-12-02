@@ -11,7 +11,8 @@ import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pick
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
 import { declaredVideo, resolveYouTube, showChannel, videoId } from "./youtube.ts";
-import { cleanPrivateFeed, dropOrphanPrivateFeeds, mergeSources, privateFeedOut, privateKey, settingsForBrowser, type KnownEp } from "./privatefeed.ts";
+import { bootlegFeedOut, cleanPrivateFeed, dropOrphanPrivateFeeds, mergeSources, privateFeedOut, privateKey, settingsForBrowser, type KnownEp } from "./privatefeed.ts";
+import { adoptIdentities, layerBootleg } from "./bootleg.ts";
 import { feedKey, normalizeFeedUrl, uniqueFeeds } from "./urls.ts";
 import { Accounts } from "./accounts.ts";
 import { OidcClient } from "./oidc.ts";
@@ -57,8 +58,10 @@ export async function buildApp(o: AppOptions) {
   feeds.onFeedChanged = (feedId, key) => {
     for (const s of db.all("SELECT user_id FROM subscriptions WHERE feed_key=? AND deleted=0", key)) events.send(s.user_id, "feed", { feedId });
     if (key.startsWith("private:")) // 0.11.1 F3: the people whose show this private feed belongs to
-      for (const s of db.all("SELECT user_id, settings FROM subscriptions WHERE deleted=0 AND settings LIKE '%privateFeed%'"))
-        if (privateKey(JSON.parse(s.settings).privateFeed ?? "") === key) events.send(s.user_id, "feed", { feedId });
+      for (const s of db.all("SELECT user_id, settings FROM subscriptions WHERE deleted=0 AND (settings LIKE '%privateFeed%' OR settings LIKE '%bootlegFeed%')")) {
+        const set = JSON.parse(s.settings); // 0.11.4: or whose bootleg feed it is
+        if (privateKey(set.privateFeed ?? "") === key || privateKey(set.bootlegFeed ?? "") === key) events.send(s.user_id, "feed", { feedId });
+      }
   };
 
   // ------------------------------------------------------------ errors, headers
@@ -152,6 +155,7 @@ export async function buildApp(o: AppOptions) {
     podcastImage: artUrl(e.feed_image), link: e.link, number: e.number, type: e.type, played: !!e.played, positionMs: e.position_ms ?? 0,
     positionAt: e.position_at ?? 0, lastPlayedAt: e.last_played_at ?? null, completedAt: e.completed_at ?? null,
     hasTranscript: !!e.transcripts && e.transcript_source !== "none", numbering: e.numbering ?? null,
+    ...(e.bootleg ? { bootleg: true } : {}),
   });
   const EP = `SELECT e.id,e.feed_id,e.guid,e.title,e.audio_url,e.mime,e.size,e.duration_ms,e.pub_date,e.image,e.embedded_art,e.link,e.number,e.type,e.transcripts,e.transcript_source,e.persons,f.persons feed_persons,e.alternates,e.numbering,
     f.title podcast, f.image feed_image, f.url feed_url, f.key feed_key, s.played, s.position_ms, s.position_at, s.last_played_at, s.completed_at, s.duration_ms s_duration
@@ -169,37 +173,46 @@ export async function buildApp(o: AppOptions) {
   };
   // ---------------------------------------------------------- 0.11.1 F3: a show with a private (paid) feed, as one list
   /** The person's private feed row for a show (by the public feed key), or null. */
-  const privateRowOf = (userId: number, pubKey: string): Row | null => {
+  const sourceRowOf = (which: "privateFeed" | "bootlegFeed") => (userId: number, pubKey: string): Row | null => {
     const s = db.get("SELECT settings FROM subscriptions WHERE user_id=? AND feed_key=?", userId, pubKey);
-    const url = s ? JSON.parse(s.settings).privateFeed : null;
+    const url = s ? JSON.parse(s.settings)[which] : null;
     return typeof url === "string" ? db.get("SELECT id, key, error, fetched_at FROM feeds WHERE key=?", privateKey(url)) ?? null : null;
   };
+  const privateRowOf = sourceRowOf("privateFeed");
+  /** 0.11.4: the person's bootleg feed row for a show, or null. */
+  const bootlegRowOf = sourceRowOf("bootlegFeed");
   const stateFor = (userId: number, key: string, guid: string) =>
     db.get("SELECT played, position_ms, position_at, last_played_at, completed_at, duration_ms s_duration FROM episode_state WHERE user_id=? AND feed_key=? AND guid=?", userId, key, guid);
   /**
    * The show's episodes merged with its private feed, with the same rules (and identities) as the apps: positions and played
    * state live under the public feed and the identity the apps use. Rows from the private feed are presented as the show's.
    */
-  const mergedShow = (userId: number, pub: Row /* public feed row */, priv: Row): Row[] => {
+  const mergedShow = (userId: number, pub: Row /* public feed row */, priv: Row | null, boot: Row | null = null): Row[] => {
     const pubRows = db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, userId, pub.id);
-    const privRows = db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, userId, priv.id);
-    type M = { guid: string; title: string; pubDate: number | null; audioUrl: string; pubRow?: Row; privRow?: Row };
-    const asM = (r: Row, k: "pubRow" | "privRow"): M => ({ guid: r.guid, title: r.title, pubDate: r.pub_date, audioUrl: r.audio_url, [k]: r });
-    const pubGuids = new Set(pubRows.map((r) => r.guid));
-    // What the apps have stored: the public episodes, plus identities they gave private episodes (seen in the person's state).
+    const privRows = priv ? db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, userId, priv.id) : [];
+    const bootRows = boot ? db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, userId, boot.id) : [];
+    type M = { guid: string; title: string; pubDate: number | null; audioUrl: string; pubRow?: Row; privRow?: Row; bootRow?: Row };
+    const asM = (r: Row, k: "pubRow" | "privRow" | "bootRow"): M => ({ guid: r.guid, title: r.title, pubDate: r.pub_date, audioUrl: r.audio_url, [k]: r });
+    const pubGuids = new Set(pubRows.map((r) => r.guid)), bootGuids = new Set(bootRows.map((r) => r.guid));
+    // What the apps have stored: the public episodes, plus identities they gave private or bootleg episodes (seen in the person's state).
     const known: KnownEp[] = [
       ...pubRows.map((r) => ({ guid: r.guid, title: r.title, pubDate: r.pub_date, audioUrl: r.audio_url, fromPrivate: false })),
       ...db.all("SELECT guid, title, pub_date, enclosure_url FROM episode_state WHERE user_id=? AND feed_key=?", userId, pub.key)
-        .filter((s) => !pubGuids.has(s.guid)).map((s) => ({ guid: s.guid, title: s.title ?? "", pubDate: s.pub_date, audioUrl: s.enclosure_url ?? "", fromPrivate: true })),
+        .filter((s) => !pubGuids.has(s.guid)).map((s) => ({ guid: s.guid, title: s.title ?? "", pubDate: s.pub_date, audioUrl: s.enclosure_url ?? "",
+          fromPrivate: !bootGuids.has(s.guid), fromBootleg: bootGuids.has(s.guid) })),
     ];
-    const privList = priv.error && !privRows.length ? null : privRows.map((r) => asM(r, "privRow"));
-    const merged = mergeSources<M>(known, pubRows.map((r) => asM(r, "pubRow")), privList, (b, f) => ({ ...b, privRow: f.privRow }));
-    return merged.map((m) => {
+    const privList = !priv ? [] : priv.error && !privRows.length ? null : privRows.map((r) => asM(r, "privRow"));
+    const merged = mergeSources<M>(known, adoptIdentities(pubRows.map((r) => asM(r, "pubRow")), known), privList && adoptIdentities(privList, known),
+      (b, f) => ({ ...b, privRow: f.privRow }));
+    // 0.11.4: bootleg episodes that have no edited (public or paid) version yet.
+    const bootOnly = layerBootleg(merged, bootRows.map((r) => asM(r, "bootRow")), known).map((ep) => ({ guid: ep.guid, ep, fromPrivate: false, bootleg: true }));
+    return [...merged, ...bootOnly].map((m) => {
+      const own = m.ep.privRow ?? m.ep.bootRow;
       const base: Row = m.ep.pubRow
         ? { ...m.ep.pubRow, pub_audio_url: m.ep.pubRow.audio_url, audio_url: m.ep.privRow?.audio_url ?? m.ep.pubRow.audio_url, proxy_id: m.ep.privRow?.id,
             duration_ms: m.ep.privRow?.duration_ms ?? m.ep.pubRow.duration_ms }
-        : { ...m.ep.privRow!, feed_id: pub.id, feed_url: pub.url, feed_key: pub.key, podcast: pub.title, feed_image: pub.image, private_only: true };
-      if (m.ep.privRow && !m.ep.pubRow || m.guid !== base.guid) {
+        : { ...own!, feed_id: pub.id, feed_url: pub.url, feed_key: pub.key, podcast: pub.title, feed_image: pub.image, private_only: true, bootleg: !!m.ep.bootRow && !m.ep.privRow };
+      if (own && !m.ep.pubRow || m.guid !== base.guid) {
         const st = stateFor(userId, pub.key, m.guid) ?? {};
         Object.assign(base, { played: st.played ?? 0, position_ms: st.position_ms ?? 0, position_at: st.position_at ?? 0, last_played_at: st.last_played_at ?? null,
           completed_at: st.completed_at ?? null, s_duration: st.s_duration ?? null });
@@ -208,22 +221,27 @@ export async function buildApp(o: AppOptions) {
       return base;
     }).sort((a, b) => (b.pub_date ?? 0) - (a.pub_date ?? 0));
   };
+  /** The show's episodes as the person sees them: merged with their private and bootleg feeds when they have them. */
+  const showEpisodes = (userId: number, f: Row): Row[] => {
+    const pr = privateRowOf(userId, f.key), br = bootlegRowOf(userId, f.key);
+    return pr || br ? mergedShow(userId, f, pr, br) : db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, userId, f.id);
+  };
   const episodeOf = (userId: number, id: number): Row => {
     const e = db.get(`${EP} WHERE e.id=? AND EXISTS(SELECT 1 FROM subscriptions x WHERE x.user_id=? AND x.feed_key=f.key)`, userId, id, userId);
     if (e) {
-      const priv = privateRowOf(userId, e.feed_key);
-      if (!priv) return e;
+      const priv = privateRowOf(userId, e.feed_key), boot = bootlegRowOf(userId, e.feed_key);
+      if (!priv && !boot) return e;
       const pub = db.get("SELECT * FROM feeds WHERE id=?", e.feed_id)!;
-      return mergedShow(userId, pub, priv).find((m) => m.id === id) ?? e;
+      return mergedShow(userId, pub, priv, boot).find((m) => m.id === id) ?? e;
     }
     // An episode of a private feed: only for the person who attached it, presented as an episode of their show.
     const raw = db.get("SELECT f.key FROM episodes x JOIN feeds f ON f.id=x.feed_id WHERE x.id=?", id);
     if (raw?.key?.startsWith("private:")) {
-      for (const s of db.all("SELECT feed_key, settings FROM subscriptions WHERE user_id=? AND deleted=0 AND settings LIKE '%privateFeed%'", userId)) {
-        const u = JSON.parse(s.settings).privateFeed;
-        if (typeof u !== "string" || privateKey(u) !== raw.key) continue;
+      for (const s of db.all("SELECT feed_key, settings FROM subscriptions WHERE user_id=? AND deleted=0 AND (settings LIKE '%privateFeed%' OR settings LIKE '%bootlegFeed%')", userId)) {
+        const set = JSON.parse(s.settings);
+        if (![set.privateFeed, set.bootlegFeed].some((u) => typeof u === "string" && privateKey(u) === raw.key)) continue;
         const pub = db.get("SELECT * FROM feeds WHERE key=?", s.feed_key)!;
-        const m = mergedShow(userId, pub, privateRowOf(userId, s.feed_key)!).find((x) => x.id === id);
+        const m = mergedShow(userId, pub, privateRowOf(userId, s.feed_key), bootlegRowOf(userId, s.feed_key)).find((x) => x.id === id);
         if (m) return m;
       }
     }
@@ -437,7 +455,7 @@ export async function buildApp(o: AppOptions) {
         return {
           podcasts: rows.map((r) => ({
             id: r.feed_id, feedUrl: r.feed_url, title: r.f_title ?? r.title ?? r.feed_url, author: r.author, image: artUrl(r.image), error: r.error, fetchedAt: r.fetched_at,
-            total: r.total, unplayed: r.total - r.played, settings: settingsForBrowser(r.settings), privateFeed: privateFeedOut(JSON.parse(r.settings).privateFeed), addedAt: r.added_at, rating: sync.rating(u, r.feed_key),
+            total: r.total, unplayed: r.total - r.played, settings: settingsForBrowser(r.settings), privateFeed: privateFeedOut(JSON.parse(r.settings).privateFeed), bootlegFeed: bootlegFeedOut(JSON.parse(r.settings)), addedAt: r.added_at, rating: sync.rating(u, r.feed_key),
             releases: db.all("SELECT pub_date p, type t FROM episodes WHERE feed_id=? AND pub_date IS NOT NULL ORDER BY pub_date DESC LIMIT 40", r.feed_id).map((x) => [x.p, x.t]),
           })).sort((x, y) => x.title.localeCompare(y.title, "en", { sensitivity: "base" })),
         };
@@ -449,7 +467,8 @@ export async function buildApp(o: AppOptions) {
           error: f.error, fetchedAt: f.fetched_at, subscribed: !f.deleted, settings: settingsForBrowser(f.settings), privateFeed: privateFeedOut(JSON.parse(f.settings).privateFeed), rating: sync.rating(u, f.key), persons: personsOut(f.persons),
           funding: f.funding ? JSON.parse(f.funding) : [], guid: f.guid ?? null, medium: f.medium ?? null, locked: !!f.locked,
           youtubeChannel: showChannel(JSON.parse(f.settings).youtubeChannel, f.link),
-          episodes: (() => { const pr = privateRowOf(u, f.key); return pr ? mergedShow(u, f, pr) : db.all(`${EP} WHERE e.feed_id=? ORDER BY e.pub_date DESC, e.id DESC`, u, f.id); })().map(ep),
+          bootlegFeed: bootlegFeedOut(JSON.parse(f.settings)),
+          episodes: showEpisodes(u, f).map(ep),
         };
       });
       // 0.11.4: people (podcast:person) across the user's own library. Derived from the feeds, nothing stored or synced.
@@ -652,6 +671,41 @@ export async function buildApp(o: AppOptions) {
         if (url) { const row = db.get("SELECT id FROM feeds WHERE key=?", privateKey(url)); if (row) await feeds.refreshFeed(row.id, true); }
         return { privateFeed: privateFeedOut(url) };
       });
+      /**
+       * 0.11.4: attach ({url, mode?}), replace, remove ({url: null}) the show's bootleg feed, or change only its mode ({mode}).
+       * Same checks and secrecy as the private feed; a new one starts in "monitor" unless a mode is given.
+       */
+      a.put("/api/v1/subscriptions/:id/bootleg-feed", async (req) => {
+        const p = P(req), f = feedOf(p.userId, num((req.params as any).id));
+        const body = (req.body as any) ?? {};
+        const cur = JSON.parse(f.settings);
+        const mode = body.mode === undefined ? undefined : body.mode === "monitor" || body.mode === "listen" ? body.mode : null;
+        if (mode === null) throw new AuthError(400, "bad_request", "mode must be monitor or listen");
+        let settings: Record<string, unknown>;
+        if (!("url" in body)) {
+          if (typeof cur.bootlegFeed !== "string") throw new AuthError(409, "no_bootleg_feed", "This podcast has no bootleg feed");
+          settings = { bootlegMode: mode ?? (cur.bootlegMode === "listen" ? "listen" : "monitor") };
+        } else {
+          const url = cleanPrivateFeed(body.url, f.url);
+          if (url === undefined || (url !== null && url === cur.privateFeed)) throw new AuthError(400, "bad_url", "That isn't a feed address (http or https), or it is already one of this podcast's feeds");
+          if (url !== null) {
+            try { await feeds.fetchParsed(url); }
+            catch (e: any) { throw new AuthError(422, "feed_unreadable", `Couldn't read that feed: ${e instanceof FeedParseError ? "it isn't a podcast feed" : e.message}`); }
+          }
+          settings = url === null ? { bootlegFeed: null, bootlegMode: null } : { bootlegFeed: url, bootlegMode: mode ?? (cur.bootlegMode === "listen" ? "listen" : "monitor") };
+        }
+        sync.push(p.userId, p.deviceId, { subscriptions: [{ feedUrl: f.url, settings, settingsChangedAt: Date.now() }] });
+        dropOrphanPrivateFeeds(db);
+        const url = "bootlegFeed" in settings ? settings.bootlegFeed : cur.bootlegFeed;
+        if (typeof url === "string" && "bootlegFeed" in settings) { const row = db.get("SELECT id FROM feeds WHERE key=?", privateKey(url)); if (row) await feeds.refreshFeed(row.id, true); }
+        const after = db.get("SELECT settings FROM subscriptions WHERE user_id=? AND feed_key=?", p.userId, f.key)!;
+        return { bootlegFeed: bootlegFeedOut(JSON.parse(after.settings)) };
+      });
+      /** 0.11.4: the show's bootleg episodes that have no edited version yet (empty without a bootleg feed). */
+      a.get("/api/v1/podcasts/:id/bootleg", async (req) => {
+        const u = P(req).userId, f = feedOf(u, num((req.params as any).id));
+        return { bootlegFeed: bootlegFeedOut(JSON.parse(f.settings)), episodes: bootlegRowOf(u, f.key) ? showEpisodes(u, f).filter((e) => e.bootleg).map(ep) : [] };
+      });
       const refreshSem = new Semaphore(2);
       a.post("/api/v1/refresh", async (req) => {
         const p = P(req), id = (req.body as any)?.podcastId;
@@ -661,7 +715,10 @@ export async function buildApp(o: AppOptions) {
           // 0.11.1 F3: and its private feed (a problem there is reported without the address).
           const pr = privateRowOf(p.userId, f.key);
           const perr = pr ? await feeds.refreshFeed(pr.id, true) : null;
-          return { error: err ?? (perr ? `Private feed: ${perr}` : null) };
+          // 0.11.4: and its bootleg feed.
+          const br = bootlegRowOf(p.userId, f.key);
+          const berr = br ? await feeds.refreshFeed(br.id, true) : null;
+          return { error: err ?? (perr ? `Private feed: ${perr}` : berr ? `Bootleg feed: ${berr}` : null) };
         }
         await refreshSem.run(() => feeds.refreshAll(60_000, p.userId));
         return { error: null };

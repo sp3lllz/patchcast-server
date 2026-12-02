@@ -67,7 +67,7 @@ function Row({ e, showPodcast = true, handle, remove, sel, onSel }: { e: Episode
       <Art src={e.image} />
       <div class="grow">
         <A to={`/episode/${e.id}`} class="title">{e.title}</A>
-        <div class="sub">{showPodcast && <><A to={`/podcast/${e.feedId}`}>{e.podcast}</A> · </>}{day(e.pubDate)}{total ? ` · ${dur(total)}` : ""}{pos > 0 && total > 0 && !e.played ? ` · ${dur(total - pos) || "<1 min"} left` : ""}{e.played ? " · Played" : ""}</div>
+        <div class="sub">{e.bootleg && <><i class="bootleg" title="Unedited recording: the edited episode isn't out yet">Bootleg</i> </>}{showPodcast && <><A to={`/podcast/${e.feedId}`}>{e.podcast}</A> · </>}{day(e.pubDate)}{total ? ` · ${dur(total)}` : ""}{pos > 0 && total > 0 && !e.played ? ` · ${dur(total - pos) || "<1 min"} left` : ""}{e.played ? " · Played" : ""}</div>
         {pos > 0 && total > 0 && !e.played && <div class="bar"><i style={{ width: `${Math.min(100, (pos / total) * 100)}%` }} /></div>}
       </div>
       <Btn n={e.played ? "refresh" : "check"} label={e.played ? "Mark unplayed" : "Mark played"} cls="opt" onClick={() => setPlayed([e.id], !e.played)} />
@@ -187,7 +187,7 @@ function PodcastPage({ id }: { id: number }) {
           {p.funding?.[0] && <a class="btn tonal" href={p.funding[0].url} target="_blank" rel="noopener noreferrer" title={`${p.funding[0].text} (opens the podcast's page)`}>♥ {p.funding[0].text}</a>}
           <label class="check"><input type="checkbox" checked={!!p.settings.exclude} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { exclude: e.currentTarget.checked }))} /> Exclude from New episodes</label>
           <label class="check">Speed <select value={String(p.settings.speed ?? 1)} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { speed: Number(e.currentTarget.value) }))}>{[...new Set([0.8, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, p.settings.speed ?? 1])].sort().map((s) => <option value={String(s)}>{s}×</option>)}</select></label>
-        </div>{p.subscribed && <><YouTubeChannel p={p} /><PrivateFeed p={p} /></>}</div></div>
+        </div>{p.subscribed && <><YouTubeChannel p={p} /><PrivateFeed p={p} /><BootlegFeed p={p} /></>}</div></div>
       {p.error && <p class="err">Last refresh failed: {p.error}</p>}
       {p.description && <div class={`desc ${more ? "open" : ""}`} onClick={() => setMore(!more)}><Notes html={p.description} /></div>}
       <div class="tabs">
@@ -303,6 +303,7 @@ function EpisodePage({ id }: { id: number }) {
     <>
       <div class="hero"><Art src={cur?.image ?? ch?.image ?? e.image} /><div class="grow">
         <A to={`/podcast/${e.feedId}`} class="sub">{e.podcast}</A>{e.numbering && <div class="sub numbering">{e.numbering}</div>}<h1>{e.title}</h1>
+        {e.bootleg && <div class="sub"><i class="bootleg">Bootleg</i> Unedited recording: the edited episode replaces it when it comes out.</div>}
         <div class="sub">{day(e.pubDate)}{e.durationMs ? ` · ${dur(e.durationMs)}` : ""}{e.positionMs > 0 && !e.played ? ` · at ${fmt(at ?? e.positionMs)}` : ""}{e.played ? " · Played" : ""}{e.lastDevice && !current && e.positionMs > 0 ? ` · last on ${e.lastDevice.name}` : ""}</div>
         <People list={e.persons} label="People in this episode" from={e.feedId} />
         <div class="links">{e.video && <a class="textlink" href={e.video.url} target="_blank" rel="noopener noreferrer">Watch the video{e.video.height ? ` (${e.video.height}p)` : ""}</a>}<YouTubeLinks id={id} /></div>
@@ -380,6 +381,33 @@ function PrivateFeed({ p }: { p: Podcast }) {
     <button class="btn tonal" disabled={busy}>{busy ? "Checking…" : p.privateFeed ? "Replace" : "Add"}</button>
     <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
     <p class="sub">Paste the personal feed address your podcast membership gave you (Patreon, Supercast, Memberful and similar offer one; Apple Podcasts and Spotify subscriptions don't). Its episodes join this podcast: the same episodes play the ad-free version, and bonus episodes are added. The address works like a password: it is kept on your server and sent only to your own apps.</p>
+  </form>;
+}
+
+/**
+ * 0.11.4: the show's bootleg (early, unedited) feed. Monitor only (listed and marked, never auto-queued or downloaded by the apps)
+ * or Listen (normal auto rules). The address is a secret: only its host is shown.
+ */
+function BootlegFeed({ p }: { p: Podcast }) {
+  const [edit, setEdit] = useState(false), [v, setV] = useState(""), [busy, setBusy] = useState(false);
+  const save = async (body: { url?: string | null; mode?: string }, done: string) => {
+    setBusy(true);
+    await attempt(async () => { await api("PUT", `/subscriptions/${p.id}/bootleg-feed`, body); setEdit(false); setV(""); }, done);
+    setBusy(false);
+  };
+  const b = p.bootlegFeed;
+  if (!edit) return <div class="links">{b
+    ? <><span class="sub">Bootleg feed: {b.host}</span>
+      <label class="sub">New bootlegs <select value={b.mode} disabled={busy} aria-label="New bootleg episodes" onChange={(e) => void save({ mode: e.currentTarget.value }, e.currentTarget.value === "listen" ? "Bootlegs now go to Up Next and download in your apps" : "Bootlegs are now listed only")}>
+        <option value="monitor">Monitor only</option><option value="listen">Listen</option></select></label>
+      <button class="textlink quiet" onClick={() => setEdit(true)}>Replace…</button>
+      <button class="textlink quiet" onClick={() => confirm("Remove the bootleg feed? Bootleg episodes that have no edited version yet leave this podcast on all your devices.") && save({ url: null }, "Bootleg feed removed")}>Remove</button></>
+    : <button class="textlink quiet" onClick={() => setEdit(true)}>Add bootleg feed…</button>}</div>;
+  return <form class="ytedit" onSubmit={(e) => { e.preventDefault(); void save({ url: v.trim() }, "Bootleg feed added (Monitor only)"); }}>
+    <input type="url" required autocomplete="off" spellcheck={false} placeholder="Bootleg feed address" aria-label="Bootleg feed address" value={v} onInput={(e) => setV(e.currentTarget.value)} />
+    <button class="btn tonal" disabled={busy}>{busy ? "Checking…" : b ? "Replace" : "Add"}</button>
+    <button type="button" class="btn" onClick={() => setEdit(false)}>Cancel</button>
+    <p class="sub">Some shows give members an early, unedited recording (a "bootleg") before the edited episode. Its episodes appear here marked Bootleg until the edited episode replaces them (a place in the bootleg is not kept). New bootlegs start in Monitor only: your apps list them and tell you, but never add them to Up Next or download them. The address works like a password.</p>
   </form>;
 }
 

@@ -8,12 +8,13 @@ import { feedKey } from "./urls.ts";
  */
 export const privateKey = (url: string) => "private:" + createHash("sha256").update(url).digest("hex").slice(0, 32);
 
-/** Private feed keys still attached to some active subscription (url by key). */
+/** Private (and, 0.11.4, bootleg) feed keys still attached to some active subscription (url by key). */
 export function attachedPrivateFeeds(db: Db): Map<string, string> {
   const out = new Map<string, string>();
-  for (const r of db.all("SELECT settings FROM subscriptions WHERE deleted=0 AND settings LIKE '%privateFeed%'")) {
-    const u = JSON.parse(r.settings).privateFeed;
-    if (typeof u === "string") out.set(privateKey(u), u);
+  for (const r of db.all("SELECT settings FROM subscriptions WHERE deleted=0 AND (settings LIKE '%privateFeed%' OR settings LIKE '%bootlegFeed%')")) {
+    const s = JSON.parse(r.settings);
+    // 0.11.4: a bootleg feed gets its own row the same way (same secrecy).
+    for (const u of [s.privateFeed, s.bootlegFeed]) if (typeof u === "string") out.set(privateKey(u), u);
   }
   return out;
 }
@@ -64,29 +65,35 @@ export function privateFeedOut(v: unknown): { host: string } | null {
   if (typeof v !== "string") return null;
   try { return { host: new URL(v).host }; } catch { return null; }
 }
-/** Per-show settings for the web client: everything except the private feed's address. */
+/** Per-show settings for the web client: everything except the private and bootleg feeds' addresses. */
 export function settingsForBrowser(json: string): Record<string, unknown> {
   const s = JSON.parse(json);
   delete s.privateFeed;
+  delete s.bootlegFeed;
   return s;
+}
+/** 0.11.4: the bootleg feed for browsers: its host and mode only. */
+export function bootlegFeedOut(settings: Record<string, unknown>): { host: string; mode: "monitor" | "listen" } | null {
+  const h = privateFeedOut(settings.bootlegFeed);
+  return h ? { host: h.host, mode: settings.bootlegMode === "listen" ? "listen" : "monitor" } : null;
 }
 
 export interface SourceEp { guid: string; title: string; pubDate: number | null; audioUrl: string }
 /** An episode already stored for the show: its identity, and whether its audio came from the private feed. */
-export interface KnownEp { guid: string; title: string; pubDate: number | null; audioUrl: string; fromPrivate: boolean }
+export interface KnownEp { guid: string; title: string; pubDate: number | null; audioUrl: string; fromPrivate: boolean; /** 0.11.4 */ fromBootleg?: boolean }
 export interface Merged<E> { guid: string; ep: E; fromPrivate: boolean }
 
 const DAY = 86_400_000, WINDOW = 10 * DAY;
-const MARKERS = /\b(ad[\s-]?free|no ads|premium|early access|patreon|supercast|members?(?:[\s'’]s)? (?:only|edition|version)|subscriber (?:only|edition|version))\b/g;
+const MARKERS = /\b(ad[\s-]?free|no ads|premium|early access|patreon|supercast|members?(?:[\s'’]s)? (?:only|edition|version)|subscriber (?:only|edition|version)|unedited|bootleg|live ?stream)\b/g;
 
-/** Title for comparing the two sources: lower case, no accents, no punctuation, no "ad-free"/"premium"-style markers. */
+/** Title for comparing sources: lower case, no accents, no punctuation, no "ad-free"/"premium" markers, nor (0.11.4) "unedited"/"bootleg"/"live stream". */
 export function titleKey(t: string): string {
   return t.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(MARKERS, " ")
     .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 /** The best twin among candidates, or null (none, or two equally good ones). */
-function twin<T extends { guid: string; title: string; pubDate: number | null; audioUrl: string }>(e: SourceEp, list: T[], taken: Set<string>): T | null {
+export function twin<T extends { guid: string; title: string; pubDate: number | null; audioUrl: string }>(e: SourceEp, list: T[], taken: Set<string>): T | null {
   const free = list.filter((c) => !taken.has(c.guid));
   const byGuid = free.find((c) => c.guid === e.guid);
   if (byGuid) return byGuid;
