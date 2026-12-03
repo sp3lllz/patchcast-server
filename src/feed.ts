@@ -63,8 +63,6 @@ export function numberingLabel(season: { n: number | null; name: string | null }
   const e = episode ? episode.display || (episode.n != null ? `Episode ${episode.n}` : null) : null;
   return [s, e].filter(Boolean).join(" · ") || null;
 }
-/** Media other than a plain podcast get a label on the podcast page. */
-export const MEDIUM_LABELS: Record<string, string> = { music: "Music", video: "Video", film: "Film", audiobook: "Audiobook", newsletter: "Newsletter", blog: "Blog", course: "Course" };
 /** podcast:guid: trimmed, lower case, 1–100 characters of letters, digits, "-", "_", ".", ":". Anything else is ignored. */
 export function feedGuid(s: string | null | undefined): string | null {
   const t = (s ?? "").trim().toLowerCase();

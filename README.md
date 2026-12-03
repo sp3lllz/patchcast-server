@@ -1,9 +1,9 @@
 # Patchcast Sync
 
-[MIT licensed](LICENSE). The server and its web player are open source; the Patchcast Android app that talks to it is a separate, closed-source project. The sync protocol is documented in [`docs/SYNC_API.md`](docs/SYNC_API.md), so other clients can use it.
+[MIT licensed](LICENSE). The server and its web player are open source; the Patchcast apps that talk to it (Android, iPhone, iPad, Mac, Apple TV) are a separate, closed-source project. The sync protocol is documented in [`docs/SYNC_API.md`](docs/SYNC_API.md), so other clients can use it.
 
 A small self-hosted server that keeps Patchcast's subscriptions, listening progress, Up Next and per-podcast settings in
-sync between phones, and a web player for listening on a PC. One container, one SQLite file.
+sync between devices, and a web player for listening on a PC. One container, one SQLite file.
 It never downloads or stores audio: browsers stream from the podcast's own host.
 
 **There are no passwords.** Since 0.8.0 the only way to sign in is an OpenID Connect provider such as
@@ -246,7 +246,27 @@ web client's Settings, and exported again.
 - The container runs as uid 1000 with a read-only root file system, no capabilities and `no-new-privileges`.
 
 ## API and development
-[docs/SYNC_API.md](docs/SYNC_API.md). `npm ci --ignore-scripts && npm test && npm run build && DATA_DIR=./data PUBLIC_URL=… OIDC_ISSUER=… OIDC_CLIENT_ID=… OIDC_CLIENT_SECRET=… npm start` (Node ≥ 24.7).
+The API is documented in [docs/SYNC_API.md](docs/SYNC_API.md); the play-history file format in
+[docs/HISTORY_FORMAT.md](docs/HISTORY_FORMAT.md).
+
+| Path | What |
+|---|---|
+| `src/` | The server (Fastify, SQLite): `main.ts` starts it, `app.ts` has the routes (sign-in ones in `oidc-routes.ts`), `config.ts` the settings and `VERSION`. |
+| `web/` | The web player (Preact): `web/src/` is bundled into `dist/web/`, `web/public/` is copied as is. |
+| `test/` | `node --test` suites (`*.test.ts`), shared helpers, a mock OpenID provider and feed fixtures. |
+| `examples/` | Compose overlays for trying it on one machine: a throw-away Pocket ID, sign-in against it, Traefik. |
+| `build.mjs` | esbuild: `dist/server.mjs` and the web bundle. |
+
+Node ≥ 24.7:
+
+```sh
+npm ci --ignore-scripts
+npm run typecheck && npm test && npm run build
+DATA_DIR=./data PUBLIC_URL=… OIDC_ISSUER=… OIDC_CLIENT_ID=… OIDC_CLIENT_SECRET=… npm start
+```
+
+Releases: the version in `package.json` and `VERSION` in `src/config.ts` match the apps' version. Pushing a tag
+`vX.Y.Z` (creating the GitHub release does that) runs the image workflow, which publishes `ghcr.io/sp3lllz/patchcast-server:X.Y.Z` and `latest` for amd64 and arm64.
 
 ## Licence
 
