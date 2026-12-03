@@ -5,7 +5,7 @@ import { join } from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { Writable } from "node:stream";
-import { Browser, Device, TEST_OIDC, addUser, makeApp, rss, serve, withAdmin, type Ctx } from "./helpers.ts";
+import { Browser, Device, TEST_OIDC, addUser, rss, serve, withAdmin, type Ctx } from "./helpers.ts";
 import { RateLimiter } from "../src/auth.ts";
 import { loadConfig, normalizeBasePath, parseTrustProxy } from "../src/config.ts";
 

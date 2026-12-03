@@ -100,8 +100,6 @@ export function videoId(input: string | null | undefined, bareId = false): strin
   return m ? m[1] : null;
 }
 
-export const isYouTubeUrl = (url: string) => { try { const h = new URL(url).hostname; return YT_HOST.test(h) || /^youtu\.be$/i.test(h); } catch { return false; } };
-
 /** The publisher's own link to the episode's video: a podcast:alternateEnclosure source or the item <link> on YouTube. */
 export function declaredVideo(e: { link?: string | null; alternates?: { url: string }[] | null }): string | null {
   for (const a of e.alternates ?? []) { const id = videoId(a.url); if (id) return id; }
