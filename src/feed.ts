@@ -363,3 +363,23 @@ export function parseJsonChapters(text: string): Chapter[] {
       endMs: Number.isFinite(end) && end > start ? Math.round(end * 1000) : null, hidden: c.toc === false }];
   }));
 }
+
+/** `s` unchanged when it has a scheme (or can't be resolved); otherwise resolved against `base` (also "//host/path"). */
+function resolveUrl(s: string, base: string): string {
+  const t = s.trim();
+  if (!t || /^[a-z][a-z0-9+.-]*:/i.test(t)) return s;
+  try { return new URL(t, base).toString(); } catch { return s; }
+}
+
+/**
+ * The feed with relative addresses (enclosure, artwork, chapters, links) made absolute against `base`, the address it was
+ * fetched from after redirects (0.12.0; same rule in the apps). Absolute addresses and guids stay exactly as they are.
+ */
+export function resolveUrls(f: ParsedFeed, base: string): ParsedFeed {
+  try { new URL(base); } catch { return f; }
+  const abs = (s: string | null) => (s == null ? s : resolveUrl(s, base));
+  return {
+    ...f, image: abs(f.image), link: abs(f.link),
+    episodes: f.episodes.map((e) => ({ ...e, audioUrl: resolveUrl(e.audioUrl, base), image: abs(e.image), link: abs(e.link), chaptersUrl: abs(e.chaptersUrl) })),
+  };
+}

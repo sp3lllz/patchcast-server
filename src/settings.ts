@@ -15,6 +15,7 @@ const int = (min: number, max: number): Check => (v) => (typeof v === "number" &
 const real = (min: number, max: number): Check => (v) => (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? Math.round(v * 100) / 100 : undefined);
 const bool: Check = (v) => (typeof v === "boolean" ? v : undefined);
 const oneOf = (...xs: string[]): Check => (v) => (typeof v === "string" && xs.includes(v) ? v : undefined);
+const id: Check = (v) => (typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(v) ? v : undefined);
 
 /** The settings every Patchcast app understands. Documented in docs/SYNC_API.md → Settings. */
 export const SETTINGS: Record<string, Check> = {
@@ -33,6 +34,10 @@ export const SETTINGS: Record<string, Check> = {
   shuffleWhenQueueEnds: bool,
   // Feature 5: playing an episode that isn't downloaded also downloads it in the apps (browsers just stream).
   downloadWhileStreaming: bool,
+  // 0.12: appearance ids, opaque here. Each app applies only the ids it knows (Apple accent colours, app icons shared by id
+  // across platforms) and keeps its own choice for anything else; Android carries accentColor without using it.
+  accentColor: id,
+  appIcon: id,
 };
 
 const KEY = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;

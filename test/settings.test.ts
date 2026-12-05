@@ -75,6 +75,28 @@ describe("settings sync (0.10.0)", () => {
     assert.equal((await a.push({ settings: Array.from({ length: 201 }, (_, i) => ({ key: `k${i}`, value: 1 })) })).status, 400);
   });
 
+  test("0.12: accentColor and appIcon are opaque per-user ids; newest wins; older apps' pushes leave them alone", async () => {
+    const r = await a.push({ clientTime: clock, settings: [{ key: "accentColor", value: "teal", changedAt: clock }, { key: "appIcon", value: "test1", changedAt: clock }] });
+    assert.equal(r.status, 200);
+    assert.deepEqual([(await values()).accentColor, (await values()).appIcon], ["teal", "test1"]);
+    // Any short id is stored as given (an app applies only the ids it knows); other shapes are refused.
+    clock += 1000;
+    assert.equal((await a.push({ clientTime: clock, settings: [{ key: "appIcon", value: "artist-sunset_2.dark", changedAt: clock }] })).status, 200);
+    for (const bad of [{ key: "accentColor", value: 3 }, { key: "accentColor", value: "" }, { key: "appIcon", value: "x".repeat(65) },
+      { key: "appIcon", value: "has space" }, { key: "appIcon", value: { id: "a" } }]) {
+      assert.equal((await a.push({ settings: [bad] })).status, 400, JSON.stringify(bad));
+    }
+    // A pre-0.12 app pushes other settings only: the stored ids stay.
+    clock += 1000;
+    await b.push({ clientTime: clock, settings: [{ key: "skipBackSec", value: 15, changedAt: clock }] });
+    assert.deepEqual([(await values(a)).accentColor, (await values(a)).appIcon], ["teal", "artist-sunset_2.dark"]);
+    // A 0.12 app upgrading pushes its never-synced value as "long ago" (1): the stored one wins; null resets.
+    await b.push({ clientTime: clock, settings: [{ key: "accentColor", value: "indigo", changedAt: 1 }] });
+    assert.equal((await values(a)).accentColor, "teal");
+    await b.push({ clientTime: clock, settings: [{ key: "accentColor", value: null, changedAt: clock }] });
+    assert.equal((await values(a)).accentColor, null);
+  });
+
   test("settings are private to their user", async () => {
     addUser(ctx, "sam");
     const s = await new Device(ctx).login("Sam's phone", "sam");

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, unlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import type { Db, Row } from "./db.ts";
-import { decodeXml, parseFeed, parseJsonChapters, httpUrl, normalizeChapters, type Chapter, type ParsedFeed } from "./feed.ts";
+import { decodeXml, parseFeed, resolveUrls, parseJsonChapters, httpUrl, normalizeChapters, type Chapter, type ParsedFeed } from "./feed.ts";
 import { parseTag, readTag, sniffImage } from "./id3.ts";
 import { parseTranscript, pickTranscript, transcriptKind, type Transcript } from "./transcript.ts";
 import { FetchError, Semaphore, safeFetch } from "./net.ts";
@@ -64,7 +64,7 @@ export class Feeds {
     const r = await this.get(url, headers);
     if (r.status === 304) return { notModified: true as const };
     if (r.status >= 400 || r.status < 200) throw new FetchError("http", `HTTP ${r.status} from ${new URL(r.url).host}`, r.status);
-    const feed = parseFeed(decodeXml(r.bytes, r.headers["content-type"]));
+    const feed = resolveUrls(parseFeed(decodeXml(r.bytes, r.headers["content-type"])), r.url);
     return { notModified: false as const, feed, etag: r.headers.etag ?? null, lastModified: r.headers["last-modified"] ?? null };
   }
 
