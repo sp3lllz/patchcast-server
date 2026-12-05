@@ -131,6 +131,12 @@ another device already stored wins and the server only takes yours when it has n
 | `dynamicColor` | boolean (Android's Material You colours; other apps ignore it) | true |
 | `downloadWhileStreaming` | boolean: an episode played without a download is downloaded in the background (per device Wi-Fi rules) and playback continues from the file | true |
 | `shuffleWhenQueueEnds` | boolean: when Up Next runs out, play random episodes of subscribed podcasts; episodes not heard in the last 30 days are 4× as likely | false |
+| `accentColor` (0.12+) | id (1–64 letters, digits, `.`, `_`, `-`): the Apple apps' accent colour (`indigo`, `blue`, `teal`, `green`, `purple`, `pink`, `red`, `orange`, `graphite`). Android and the web player don't use it | `"indigo"` |
+| `appIcon` (0.12+) | id as above: the app icon, the same ids on every platform (`default`, and today the placeholders `test1`, `test2`). Not on Mac, Apple TV or the web | `"default"` |
+
+`accentColor` and `appIcon` are opaque to the server. An app applies only an id it knows and otherwise keeps the colour or icon it
+has (a newer app's choice, or one that only exists on another platform), without pushing its own value back over it. Servers before
+0.12 store them like any other key.
 
 A wrong value for one of these keys refuses the push (400). Any other key (1–64 characters: letters, digits, `.`, `_`, `-`,
 starting with a letter) is stored as given, up to 4 KB of JSON, so newer apps can sync settings an older server doesn't
