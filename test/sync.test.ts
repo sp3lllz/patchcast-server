@@ -33,6 +33,25 @@ describe("sync", () => {
     assert.deepEqual(got.sort(), ["1", "2", "sub"]);
   });
 
+  test("a paged pull still delivers a queue that changed before the last page (first sync of a big library)", async () => {
+    await a.push({ subscriptions: [{ feedUrl: FEED, title: "X" }], queue: { base: [], items: [ep("q1"), ep("q2")] } });
+    await a.push({ episodes: Array.from({ length: 30 }, (_, i) => ep(`e${i}`, { positionMs: 1000 + i })) });
+    for (const limit of [1, 5, 10, 29]) {
+      let since = 0, queue: any = null, eps = 0, pages = 0;
+      for (;;) {
+        const r = (await b.req("GET", `/api/v1/sync?since=${since}&limit=${limit}`)).json;
+        if (r.queue) queue = r.queue;
+        eps += r.episodes.length; since = r.rev; pages++;
+        if (!r.hasMore) break;
+        assert.ok(pages < 100, "pull must end");
+      }
+      assert.equal(eps, 30, `limit ${limit}`);
+      assert.deepEqual(queue?.map((q: any) => q.guid), ["q1", "q2"], `limit ${limit}: queue delivered`);
+      const again = (await b.pull(since)).json;
+      assert.equal(again.queue, null, "nothing new afterwards");
+    }
+  });
+
   test("played is sticky: later progress, stale or non-explicit unplays don't clear it", async () => {
     await a.push({ clientTime: clock, episodes: [ep("1", { played: true, playedChangedAt: clock })] });
     clock += 60_000;
