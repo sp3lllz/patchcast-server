@@ -39,10 +39,14 @@ export class Feeds {
     mkdirSync(join(this.cacheDir, "chapters"), { recursive: true });
   }
 
-  /** https first; plain http when the https attempt fails at the connection/TLS level. */
-  private async get(url: string, headers: Record<string, string> = {}) {
+  /**
+   * https first; plain http when the https attempt fails at the connection/TLS level. Never for a private or bootleg feed
+   * (`secret`): its address carries the person's token, and a TLS failure can be caused on purpose.
+   */
+  private async get(url: string, headers: Record<string, string> = {}, secret = false) {
     const opts = { maxBytes: FEED_MAX, timeoutMs: 60_000, allowHosts: this.allow,
       headers: { accept: "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.8", ...headers } };
+    if (secret) return safeFetch(url, opts);
     try {
       const r = await safeFetch(url, opts);
       if (r.status !== 404 && r.status !== 403) return r;
@@ -57,11 +61,11 @@ export class Feeds {
     }
   }
 
-  async fetchParsed(url: string, etag?: string | null, lastModified?: string | null) {
+  async fetchParsed(url: string, etag?: string | null, lastModified?: string | null, secret = false) {
     const headers: Record<string, string> = {};
     if (etag) headers["if-none-match"] = etag;
     if (lastModified) headers["if-modified-since"] = lastModified;
-    const r = await this.get(url, headers);
+    const r = await this.get(url, headers, secret);
     if (r.status === 304) return { notModified: true as const };
     if (r.status >= 400 || r.status < 200) throw new FetchError("http", `HTTP ${r.status} from ${new URL(r.url).host}`, r.status);
     const feed = resolveUrls(parseFeed(decodeXml(r.bytes, r.headers["content-type"])), r.url);
@@ -112,7 +116,7 @@ export class Feeds {
       const f = this.closed ? null : this.db.get("SELECT * FROM feeds WHERE id=?", feedId);
       if (!f) return "not found";
       try {
-        const r = await this.fetchParsed(f.url, force ? null : f.etag, force ? null : f.last_modified);
+        const r = await this.fetchParsed(f.url, force ? null : f.etag, force ? null : f.last_modified, String(f.key).startsWith("private:"));
         if (this.closed) return "shutting down";
         if (r.notModified) this.db.run("UPDATE feeds SET fetched_at=?, error=NULL WHERE id=?", Date.now(), feedId);
         else {
