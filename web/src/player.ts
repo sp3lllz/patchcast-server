@@ -78,6 +78,13 @@ function load(ep: Episode, posMs: number, speed: number) {
   }).catch(() => {});
 }
 async function start() {
+  // After an error (network gone, host down) play() never plays that source again: load it afresh where it stopped (0.12.2).
+  const s = player.value;
+  if (audio.error && s.ep) {
+    startAt = s.position / 1000;
+    player.patch({ via: "direct", error: null, buffering: true });
+    audio.src = s.ep.audioUrl;
+  }
   try { await audio.play(); } catch (e: any) { if (e.name === "NotAllowedError") say("Press play to start"); }
 }
 /** Loads without playing, e.g. to show the last episode after a reload. */
@@ -158,7 +165,8 @@ export async function addToQueue(id: number, front = false) {
 }
 
 export const chapterAt = (list: Chapter[], ms: number): Chapter | null => { let c: Chapter | null = null; for (const x of list) if (x.startMs <= ms) c = x; return c; };
-export const toggle = () => { if (!player.value.ep) return; if (audio.paused) void start(); else audio.pause(); };
+// A failed element can still say "not paused" (its play() never settled): it isn't playing, so Play starts it again (0.12.2).
+export const toggle = () => { if (!player.value.ep) return; if (audio.paused || audio.error) void start(); else audio.pause(); };
 export function seek(ms: number) {
   if (!player.value.ep) return;
   const s = Math.max(0, Math.min(ms / 1000, (Number.isFinite(audio.duration) ? audio.duration : Infinity) - 0.5));
