@@ -418,7 +418,16 @@ export class SyncStore {
     const all = [...subs, ...eps, ...sets, ...rats].sort((a, b) => a.rev - b.rev);
     const hasMore = all.length > limit;
     const upto = hasMore ? all[limit - 1].rev : current;
-    const queueRev = (this.db.get("SELECT MAX(rev) r FROM queue_items WHERE user_id=?", userId) as Row).r ?? 0;
+    let queueRev = (this.db.get("SELECT MAX(rev) r FROM queue_items WHERE user_id=?", userId) as Row).r ?? 0;
+    // The queue only goes out with the last page (the shows it refers to may come on later pages). When it changed inside
+    // this page, the next page's `since` would already be past it and it would never arrive: move its change after this page.
+    if (hasMore && !key && queueRev > since && queueRev <= upto) {
+      queueRev = this.db.tx(() => {
+        const r = this.bump(userId);
+        this.db.run("UPDATE queue_items SET rev=? WHERE user_id=? AND rev=?", r, userId, queueRev);
+        return r;
+      });
+    }
     return {
       rev: upto, hasMore, serverTime: this.now(),
       subscriptions: subs.filter((s) => s.rev <= upto).map(subOut),

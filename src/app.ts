@@ -664,7 +664,7 @@ export async function buildApp(o: AppOptions) {
         const url = cleanPrivateFeed(raw, f.url);
         if (url === undefined) throw new AuthError(400, "bad_url", "That isn't a feed address (http or https), or it is the podcast's public feed");
         if (url !== null) {
-          try { await feeds.fetchParsed(url); }
+          try { await feeds.fetchParsed(url, null, null, true); }
           catch (e: any) { throw new AuthError(422, "feed_unreadable", `Couldn't read that feed: ${e instanceof FeedParseError ? "it isn't a podcast feed" : e.message}`); }
         }
         sync.push(p.userId, p.deviceId, { subscriptions: [{ feedUrl: f.url, settings: { privateFeed: url }, settingsChangedAt: Date.now() }] });
@@ -690,7 +690,7 @@ export async function buildApp(o: AppOptions) {
           const url = cleanPrivateFeed(body.url, f.url);
           if (url === undefined || (url !== null && url === cur.privateFeed)) throw new AuthError(400, "bad_url", "That isn't a feed address (http or https), or it is already one of this podcast's feeds");
           if (url !== null) {
-            try { await feeds.fetchParsed(url); }
+            try { await feeds.fetchParsed(url, null, null, true); }
             catch (e: any) { throw new AuthError(422, "feed_unreadable", `Couldn't read that feed: ${e instanceof FeedParseError ? "it isn't a podcast feed" : e.message}`); }
           }
           settings = url === null ? { bootlegFeed: null, bootlegMode: null } : { bootlegFeed: url, bootlegMode: mode ?? (cur.bootlegMode === "listen" ? "listen" : "monitor") };
