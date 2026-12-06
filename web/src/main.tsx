@@ -53,7 +53,7 @@ function useData<T>(url: string | null): { data: T | null; error: string | null;
 }
 const changed = () => dataVersion.set(dataVersion.value + 1);
 const attempt = async (f: () => Promise<unknown>, ok?: string) => { try { await f(); if (ok) say(ok); changed(); } catch (e: any) { say(e.message); } };
-const setPlayed = (ids: number[], played: boolean) => attempt(() => api("POST", "/episodes/played", { ids, played }), ids.length > 1 ? `Marked ${ids.length} as ${played ? "played" : "unplayed"}` : undefined);
+const setPlayed = (ids: number[], played: boolean) => attempt(() => { P.markedPlayed(ids, played); return api("POST", "/episodes/played", { ids, played }); }, ids.length > 1 ? `Marked ${ids.length} as ${played ? "played" : "unplayed"}` : undefined);
 
 // ------------------------------------------------------------ episode row
 function Row({ e, showPodcast = true, handle, remove, sel, onSel }: { e: Episode; showPodcast?: boolean; handle?: ComponentChildren; remove?: () => void; sel?: boolean; onSel?: (shift: boolean) => void }) {

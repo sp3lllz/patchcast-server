@@ -40,9 +40,17 @@ export async function flush(keepalive = false) {
 window.addEventListener("online", () => void flush());
 setInterval(() => void flush(), 30_000);
 
+/** Marked played here while it is in the player: its position isn't saved over that any more (0.12.2; the apps do the same). */
+let playedWhileLoaded: number | null = null;
+export function markedPlayed(ids: number[], played: boolean) {
+  const cur = player.value.ep?.id;
+  if (cur != null && ids.includes(cur)) playedWhileLoaded = played ? cur : null;
+}
+
 function push(finished = false, keepalive = false) {
   const { ep, duration } = player.value;
   if (!ep) return;
+  if (!finished && ep.id === playedWhileLoaded) return;
   lastPush = ownAt = Date.now();
   const p = loadPending();
   p[ep.id] = { id: ep.id, positionMs: Math.round(audio.currentTime * 1000), durationMs: duration || null, playing: !audio.paused, changedAt: Date.now(), ...(finished ? { finished: true } : {}) };
@@ -68,6 +76,7 @@ export async function play(id: number, atMs?: number) {
 
 function load(ep: Episode, posMs: number, speed: number) {
   startAt = posMs / 1000;
+  playedWhileLoaded = null;
   player.patch({ ep, chapters: [], art: ep.image, position: posMs, duration: ep.durationMs ?? 0, speed, error: null, via: "direct", buffering: true });
   audio.src = ep.audioUrl;
   setMeta();
