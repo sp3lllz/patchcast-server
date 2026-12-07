@@ -40,9 +40,17 @@ export async function flush(keepalive = false) {
 window.addEventListener("online", () => void flush());
 setInterval(() => void flush(), 30_000);
 
+/** Marked played here while it is in the player: its position isn't saved over that any more (0.12.2; the apps do the same). */
+let playedWhileLoaded: number | null = null;
+export function markedPlayed(ids: number[], played: boolean) {
+  const cur = player.value.ep?.id;
+  if (cur != null && ids.includes(cur)) playedWhileLoaded = played ? cur : null;
+}
+
 function push(finished = false, keepalive = false) {
   const { ep, duration } = player.value;
   if (!ep) return;
+  if (!finished && ep.id === playedWhileLoaded) return;
   lastPush = ownAt = Date.now();
   const p = loadPending();
   p[ep.id] = { id: ep.id, positionMs: Math.round(audio.currentTime * 1000), durationMs: duration || null, playing: !audio.paused, changedAt: Date.now(), ...(finished ? { finished: true } : {}) };
@@ -68,6 +76,7 @@ export async function play(id: number, atMs?: number) {
 
 function load(ep: Episode, posMs: number, speed: number) {
   startAt = posMs / 1000;
+  playedWhileLoaded = null;
   player.patch({ ep, chapters: [], art: ep.image, position: posMs, duration: ep.durationMs ?? 0, speed, error: null, via: "direct", buffering: true });
   audio.src = ep.audioUrl;
   setMeta();
@@ -78,6 +87,13 @@ function load(ep: Episode, posMs: number, speed: number) {
   }).catch(() => {});
 }
 async function start() {
+  // After an error (network gone, host down) play() never plays that source again: load it afresh where it stopped (0.12.2).
+  const s = player.value;
+  if (audio.error && s.ep) {
+    startAt = s.position / 1000;
+    player.patch({ via: "direct", error: null, buffering: true });
+    audio.src = s.ep.audioUrl;
+  }
   try { await audio.play(); } catch (e: any) { if (e.name === "NotAllowedError") say("Press play to start"); }
 }
 /** Loads without playing, e.g. to show the last episode after a reload. */
@@ -158,7 +174,8 @@ export async function addToQueue(id: number, front = false) {
 }
 
 export const chapterAt = (list: Chapter[], ms: number): Chapter | null => { let c: Chapter | null = null; for (const x of list) if (x.startMs <= ms) c = x; return c; };
-export const toggle = () => { if (!player.value.ep) return; if (audio.paused) void start(); else audio.pause(); };
+// A failed element can still say "not paused" (its play() never settled): it isn't playing, so Play starts it again (0.12.2).
+export const toggle = () => { if (!player.value.ep) return; if (audio.paused || audio.error) void start(); else audio.pause(); };
 export function seek(ms: number) {
   if (!player.value.ep) return;
   const s = Math.max(0, Math.min(ms / 1000, (Number.isFinite(audio.duration) ? audio.duration : Infinity) - 0.5));
