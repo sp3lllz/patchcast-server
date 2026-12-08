@@ -217,7 +217,7 @@ Positions never carry between cuts: when the edited episode replaces a bootleg t
 (a normal, newer progress change) and show a note; a finished one stays played. The server refreshes the bootleg feed in its own
 feed row (hashed key, deleted when nobody has it attached, and with the account) ·
 `podcast:season`/`podcast:episode` (0.11+): episodes carry `numbering` ("Season 2 · Episode 5", using the tags' `name`/`display`; null without those tags); `GET /podcasts/:id` carries `medium` (lower case or null) and `locked` (boolean) ·
-`GET /settings` → `{settings:[{key,value,changedAt,rev,updatedAt,deviceId}]}`, `PUT /settings {values:{key:value}}` (0.10+) ·
+Playlists (0.13+): `GET /playlists` → `{playlists:[{id,name,sort,autoQueue,rules}]}` (the user's `playlist.<id>` settings), `GET /playlists/:id` → `{playlist, episodes:[…]}` (the apps' rules and order over the subscribed shows; "downloaded only" isn't applied: browsers have no downloads) · `GET /settings` → `{settings:[{key,value,changedAt,rev,updatedAt,deviceId}]}`, `PUT /settings {values:{key:value}}` (0.10+) ·
 `POST /episodes/played {ids,played}`, `/episodes/:id/progress {positionMs,durationMs,playing,finished,changedAt,clientTime}`, `/subscriptions {url}`, `/refresh {podcastId?}` ·
 `PATCH/DELETE /subscriptions/:id` · `GET /export/opml|history`, `POST /import/opml|history` (the app's formats, see `HISTORY_FORMAT.md`) ·
 `GET /art/:signature/:url`, `/chapter-art/:file`, `/audio/:episodeId` (range proxy). Chapters come from Podcasting 2.0 JSON, else PSC, else the MP3's ID3 tag read with HTTP Range.
