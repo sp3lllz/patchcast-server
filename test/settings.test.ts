@@ -170,6 +170,9 @@ describe("settings sync (0.10.0)", () => {
       { name: "a", rules: { podcasts: Array.from({ length: 50 }, (_, i) => `https://example.com/${"p".repeat(80)}/${i}`) } }]) {
       assert.equal((await a.push({ settings: [{ key: "playlist.bad", value: bad, changedAt: clock }] })).status, 400, JSON.stringify(bad).slice(0, 80));
     }
+    // Exactly what the apps send (Android's Playlists.toJson / Apple's: every rule present, nulls for "any").
+    const fromApp = JSON.parse('{"autoQueue":false,"name":"Mine","rules":{"downloadedOnly":false,"maxAgeDays":null,"maxMinutes":null,"medium":null,"minMinutes":null,"podcasts":[],"unplayedOnly":true},"sort":"newest"}');
+    assert.equal((await a.push({ settings: [{ key: "playlist.0123456789abcdef", value: fromApp, changedAt: clock }] })).status, 200);
     // Fields a newer app adds are kept.
     assert.equal((await a.push({ settings: [{ key: "playlist.new", value: { name: "N", rules: { future: 1 }, icon: "star" }, changedAt: clock }] })).status, 200);
     assert.deepEqual((await values())["playlist.new"], { name: "N", rules: { future: 1 }, icon: "star" });
