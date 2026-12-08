@@ -133,6 +133,48 @@ describe("settings sync (0.10.0)", () => {
     assert.deepEqual([s.autoDownload, s.retentionMode, s.retentionKeep, s.newTimeoutDays, s.speed], [false, "KEEP_LATEST", 5, null, 1.5]);
   });
 
+  test("0.13: Smart Speed / Voice Boost and skip intro/outro per podcast sync; bad values are dropped; older keys untouched", async () => {
+    await a.push({ subscriptions: [{ feedUrl: FEED, title: "X", settings: { speed: 1.5, trimSilence: true, voiceBoost: false, skipIntroSec: 45, skipOutroSec: 30 }, settingsChangedAt: clock }] });
+    clock += 1000;
+    // An older app pushes only the keys it knows: the new ones stay.
+    await b.push({ subscriptions: [{ feedUrl: FEED, settings: { speed: 1.2 }, settingsChangedAt: clock }] });
+    let s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual([s.speed, s.trimSilence, s.voiceBoost, s.skipIntroSec, s.skipOutroSec], [1.2, true, false, 45, 30]);
+    clock += 1000;
+    await a.push({ subscriptions: [{ feedUrl: FEED, settings: { trimSilence: "yes", skipIntroSec: 601, skipOutroSec: -1, voiceBoost: null }, settingsChangedAt: clock }] });
+    s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual([s.trimSilence, s.voiceBoost, s.skipIntroSec, s.skipOutroSec], [true, null, 45, 30]);
+    clock += 1000;
+    await a.push({ subscriptions: [{ feedUrl: FEED, settings: { skipIntroSec: null, skipOutroSec: 0 }, settingsChangedAt: clock }] });
+    s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual([s.skipIntroSec, s.skipOutroSec], [null, 0]);
+  });
+
+  test("0.13: trimSilence / voiceBoost defaults are validated user settings", async () => {
+    assert.equal((await a.push({ settings: [{ key: "trimSilence", value: true, changedAt: clock }, { key: "voiceBoost", value: false, changedAt: clock }] })).status, 200);
+    assert.deepEqual([(await values()).trimSilence, (await values()).voiceBoost], [true, false]);
+    assert.equal((await a.push({ settings: [{ key: "trimSilence", value: "on" }] })).status, 400);
+  });
+
+  test("0.13: playlists are one validated setting each; newest change per playlist wins; null deletes", async () => {
+    const pl = { name: "Short unplayed", sort: "newest", autoQueue: true, rules: { unplayedOnly: true, downloadedOnly: false, podcasts: [FEED], maxMinutes: 30, maxAgeDays: 14, medium: "audio" } };
+    assert.equal((await a.push({ settings: [{ key: "playlist.abc123", value: pl, changedAt: clock }, { key: "playlist.other", value: { name: "All" }, changedAt: clock }] })).status, 200);
+    assert.deepEqual((await values())["playlist.abc123"], pl);
+    clock += 1000;
+    await b.push({ settings: [{ key: "playlist.abc123", value: { ...pl, name: "Renamed" }, changedAt: clock }] });
+    await a.push({ settings: [{ key: "playlist.other", value: null, changedAt: clock }] });
+    const v = await values(a);
+    assert.equal(v["playlist.abc123"].name, "Renamed"); assert.equal(v["playlist.other"], null);
+    for (const bad of [{ name: "" }, { name: 3 }, { name: "x".repeat(81) }, [], "str", { name: "a", sort: "random" }, { name: "a", autoQueue: 1 },
+      { name: "a", rules: { podcasts: "x" } }, { name: "a", rules: { maxMinutes: -1 } }, { name: "a", rules: { medium: "film" } }, { name: "a", rules: { unplayedOnly: "y" } },
+      { name: "a", rules: { podcasts: Array.from({ length: 50 }, (_, i) => `https://example.com/${"p".repeat(80)}/${i}`) } }]) {
+      assert.equal((await a.push({ settings: [{ key: "playlist.bad", value: bad, changedAt: clock }] })).status, 400, JSON.stringify(bad).slice(0, 80));
+    }
+    // Fields a newer app adds are kept.
+    assert.equal((await a.push({ settings: [{ key: "playlist.new", value: { name: "N", rules: { future: 1 }, icon: "star" }, changedAt: clock }] })).status, 200);
+    assert.deepEqual((await values())["playlist.new"], { name: "N", rules: { future: 1 }, icon: "star" });
+  });
+
   test("web player: GET/PUT /settings with the browser session, change event to apps", async () => {
     const w = new Browser(ctx); await w.login();
     assert.deepEqual((await w.req("GET", "/api/v1/settings")).json.settings, []);

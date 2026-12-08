@@ -132,11 +132,24 @@ another device already stored wins and the server only takes yours when it has n
 | `downloadWhileStreaming` | boolean: an episode played without a download is downloaded in the background (per device Wi-Fi rules) and playback continues from the file | true |
 | `shuffleWhenQueueEnds` | boolean: when Up Next runs out, play random episodes of subscribed podcasts; episodes not heard in the last 30 days are 4× as likely | false |
 | `accentColor` (0.12+) | id (1–64 letters, digits, `.`, `_`, `-`): the Apple apps' accent colour (`indigo`, `blue`, `teal`, `green`, `purple`, `pink`, `red`, `orange`, `graphite`). Android and the web player don't use it | `"indigo"` |
+| `trimSilence` (0.13+) | boolean: Smart Speed, shorten silences while playing (each show can override it) | false |
+| `voiceBoost` (0.13+) | boolean: Voice Boost, level the volume so quiet voices are easier to hear (each show can override it) | false |
+| `playlist.<id>` (0.13+) | a playlist (see Playlists below); `null` = deleted | none |
 | `appIcon` (0.12+) | id as above: the app icon, the same ids on every platform (`default`, and today the placeholders `test1`, `test2`). Not on Mac, Apple TV or the web | `"default"` |
 
 `accentColor` and `appIcon` are opaque to the server. An app applies only an id it knows and otherwise keeps the colour or icon it
 has (a newer app's choice, or one that only exists on another platform), without pushing its own value back over it. Servers before
 0.12 store them like any other key.
+
+#### Playlists (0.13+)
+A playlist is a saved view of the library. Each one is its own setting, `playlist.<id>` (`<id>`: 1–55 letters, digits, `_`, `-`,
+made up by the app that creates it), so edits to different playlists on different devices never clash; per playlist the newest change
+wins, and `null` deletes it. Value (JSON, at most 4 KB, so it also fits on servers before 0.13):
+`{"name": "Short ones", "sort": "newest"|"oldest"|"shortest"|"longest", "autoQueue": false, "rules": {"unplayedOnly": true,
+"downloadedOnly": false, "podcasts": [feedUrl…] (empty or absent = every show), "minMinutes": null, "maxMinutes": 30,
+"maxAgeDays": 14, "medium": "audio"|"video"|null}}`. Only `name` (1–80 characters) is required; a missing rule doesn't filter.
+`maxAgeDays` counts from the publication date; `medium` is the episode's file type (video/… = video). `autoQueue`: new episodes that
+match are added to Up Next by the device that fetches them. Fields the server doesn't know are kept for newer apps.
 
 A wrong value for one of these keys refuses the push (400). Any other key (1–64 characters: letters, digits, `.`, `_`, `-`,
 starting with a letter) is stored as given, up to 4 KB of JSON, so newer apps can sync settings an older server doesn't
@@ -149,6 +162,8 @@ Per-podcast settings (`subscriptions[].settings`): `speed` (0.25–5 or null), `
 Since 0.11.1 `privateFeed`: the address of the show's paid/private feed (http(s), ≤ 2048 characters, not the public feed; null = none).
 It usually carries the person's own token, so treat it like a password: clients must never log it or show it; the server never logs it
 and never sends it to browsers (web API below shows `privateFeed: {host} | null` instead and leaves it out of `settings`).
+Since 0.13 `trimSilence` / `voiceBoost` (null = the user's default, or true/false) and `skipIntroSec` / `skipOutroSec` (null or 0 = off,
+else 1–600 s: skip the start of every episode that is started from the beginning, and count the last N seconds as finished).
 null = follow the user's setting. Invalid values are dropped. Settings merge per key, so an older app that doesn't know a key never removes it.
 
 ### `GET /events` (server-sent events)

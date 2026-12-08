@@ -487,6 +487,9 @@ export function cleanSettings(s: Record<string, unknown>): Record<string, unknow
   const bf = cleanPrivateFeed(s.bootlegFeed);
   if (bf !== undefined) out.bootlegFeed = bf;
   if (s.bootlegMode === null || s.bootlegMode === "monitor" || s.bootlegMode === "listen") out.bootlegMode = s.bootlegMode;
+  // 0.13.0: Smart Speed / Voice Boost overrides (null = the user's default) and skip intro / outro in seconds (null or 0 = off).
+  for (const k of ["trimSilence", "voiceBoost"]) if (s[k] === null || typeof s[k] === "boolean") out[k] = s[k];
+  for (const k of ["skipIntroSec", "skipOutroSec"]) if (s[k] === null || (typeof s[k] === "number" && Number.isInteger(s[k]) && (s[k] as number) >= 0 && (s[k] as number) <= 600)) out[k] = s[k];
   return out;
 }
 
