@@ -7,6 +7,7 @@ import { Db, type Row } from "./db.ts";
 import { Auth, AuthError, RateLimiter, SESSION_MS, safeEqual, type Principal } from "./auth.ts";
 import { Events } from "./events.ts";
 import { Feeds } from "./feeds.ts";
+import { playlistsFrom, selectPlaylist } from "./playlists.ts";
 import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pickShuffle, type EpisodeChange } from "./sync.ts";
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
@@ -621,6 +622,24 @@ export async function buildApp(o: AppOptions) {
       });
 
       // ---- settings that follow the user (0.10.0)
+      // 0.13.0 playlists (made in the apps; the same rules applied to the server's library).
+      a.get("/api/v1/playlists", async (req) => ({ playlists: playlistsFrom(sync.settings(P(req).userId)) }));
+      a.get("/api/v1/playlists/:id", async (req) => {
+        const u = P(req).userId, id = String((req.params as any).id);
+        const pl = playlistsFrom(sync.settings(u)).find((x) => x.id === id);
+        if (!pl) throw new AuthError(404, "not_found", "Playlist not found");
+        const cands = db.all(`SELECT e.id, f.url feed_url, s.played, e.duration_ms, s.duration_ms s_duration, e.pub_date, e.mime, e.audio_url
+          FROM episodes e JOIN feeds f ON f.id=e.feed_id JOIN subscriptions sub ON sub.user_id=? AND sub.feed_key=f.key AND sub.deleted=0
+          LEFT JOIN episode_state s ON s.user_id=sub.user_id AND s.feed_key=f.key AND s.guid=e.guid`, u)
+          .map((r) => ({ id: r.id, feedUrl: r.feed_url, played: !!r.played, durationMs: r.duration_ms ?? r.s_duration ?? null, pubDate: r.pub_date ?? null, mime: r.mime ?? null, audioUrl: r.audio_url ?? "" }));
+        const ids = selectPlaylist(pl, cands, Date.now()).map((c) => c.id);
+        const rows = new Map<number, Row>();
+        for (let i = 0; i < ids.length; i += 500) {
+          const chunk = ids.slice(i, i + 500);
+          for (const r of db.all(`${EP} WHERE e.id IN (${chunk.map(() => "?").join(",")})`, u, ...chunk)) rows.set(r.id, r);
+        }
+        return { playlist: pl, episodes: ids.map((x) => rows.get(x)).filter(Boolean).map((r) => ep(r!)) };
+      });
       a.get("/api/v1/settings", async (req) => ({ settings: sync.settings(P(req).userId).map(settingOut) }));
       a.put("/api/v1/settings", async (req) => {
         const p = P(req), b = (req.body ?? {}) as any;

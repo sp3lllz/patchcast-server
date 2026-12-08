@@ -1,3 +1,4 @@
+import { introPoint, outroPoint, crossed } from "./introoutro.ts";
 import { api, ApiError, type Chapter, type Episode, type Podcast } from "./api.ts";
 import { Store, dataVersion, fmt, say } from "./store.ts";
 import { prefs } from "./settings.ts";
@@ -65,8 +66,12 @@ export async function play(id: number, atMs?: number) {
   if (cur && !audio.paused) { audio.pause(); push(); }
   try {
     const ep = await api<Episode>("GET", `/episodes/${id}`);
-    const pos = atMs ?? (ep.durationMs && ep.positionMs > ep.durationMs - 5000 ? 0 : ep.positionMs);
+    let pos = atMs ?? (ep.durationMs && ep.positionMs > ep.durationMs - 5000 ? 0 : ep.positionMs);
     const saved = await api<Podcast>("GET", `/podcasts/${ep.feedId}`).catch(() => null);
+    // 0.13.0: started from the beginning → the show's skip-intro point (resuming never skips); its skip-outro length.
+    const st: any = saved?.settings ?? {};
+    if (atMs === undefined && pos === 0) pos = introPoint(st.skipIntroSec, ep.durationMs ?? 0, []) ?? 0;
+    outro = { sec: typeof st.skipOutroSec === "number" ? st.skipOutroSec : null, prev: null };
     load(ep, pos, saved?.settings.speed ?? prefs.value.defaultSpeed);
     if (remote.value?.ep.id === id) remote.set(null);
     await start();
@@ -108,6 +113,12 @@ audio.addEventListener("timeupdate", () => {
   if (startAt > 0) return;
   const s = player.value;
   player.patch({ position: audio.currentTime * 1000 });
+  // 0.13.0 skip outro: playing across the show's outro point ends the episode, as reaching the end would.
+  const posMs = audio.currentTime * 1000, prev = outro.prev;
+  outro.prev = audio.paused ? null : posMs;
+  if (!audio.paused && Number.isFinite(audio.duration) && crossed(prev, posMs, outroPoint(outro.sec, audio.duration * 1000, s.chapters))) {
+    outro.prev = null; audio.currentTime = audio.duration; return;
+  }
   const before = chapterAt(s.chapters, s.position), now = chapterAt(s.chapters, player.value.position);
   if (before !== now) setMeta();
   if (!audio.paused && Date.now() - lastPush > 20_000) push();
@@ -176,7 +187,9 @@ export async function addToQueue(id: number, front = false) {
 export const chapterAt = (list: Chapter[], ms: number): Chapter | null => { let c: Chapter | null = null; for (const x of list) if (x.startMs <= ms) c = x; return c; };
 // A failed element can still say "not paused" (its play() never settled): it isn't playing, so Play starts it again (0.12.2).
 export const toggle = () => { if (!player.value.ep) return; if (audio.paused || audio.error) void start(); else audio.pause(); };
+let outro: { sec: number | null; prev: number | null } = { sec: null, prev: null };
 export function seek(ms: number) {
+  outro.prev = null;
   if (!player.value.ep) return;
   const s = Math.max(0, Math.min(ms / 1000, (Number.isFinite(audio.duration) ? audio.duration : Infinity) - 0.5));
   if (audio.readyState < 1) startAt = s; else audio.currentTime = s;
