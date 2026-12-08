@@ -38,7 +38,33 @@ export const SETTINGS: Record<string, Check> = {
   // across platforms) and keeps its own choice for anything else; Android carries accentColor without using it.
   accentColor: id,
   appIcon: id,
+  // 0.13.0 Smart Speed / Voice Boost defaults (each show can override them in its own settings).
+  trimSilence: bool,
+  voiceBoost: bool,
 };
+
+/** 0.13.0 playlists: one setting per playlist, `playlist.<id>`, so two devices editing different playlists never clash. */
+const PLAYLIST_KEY = /^playlist\.[A-Za-z0-9_-]{1,55}$/;
+export const PLAYLIST_SORTS = ["newest", "oldest", "shortest", "longest"];
+const optInt = (v: unknown, min: number, max: number) => v === undefined || v === null || (typeof v === "number" && Number.isInteger(v) && v >= min && v <= max);
+/** A playlist's shape (docs/SYNC_API.md → Playlists). Unknown fields are kept for newer apps. undefined = invalid. */
+export function cleanPlaylist(v: unknown): unknown {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const p = v as Record<string, unknown>;
+  if (typeof p.name !== "string" || !p.name.trim() || p.name.length > 80) return undefined;
+  if (p.sort !== undefined && !(typeof p.sort === "string" && PLAYLIST_SORTS.includes(p.sort))) return undefined;
+  if (p.autoQueue !== undefined && typeof p.autoQueue !== "boolean") return undefined;
+  const r = p.rules;
+  if (r !== undefined) {
+    if (!r || typeof r !== "object" || Array.isArray(r)) return undefined;
+    const x = r as Record<string, unknown>;
+    for (const k of ["unplayedOnly", "downloadedOnly"]) if (x[k] !== undefined && typeof x[k] !== "boolean") return undefined;
+    if (x.podcasts !== undefined && !(Array.isArray(x.podcasts) && x.podcasts.length <= 200 && x.podcasts.every((u) => typeof u === "string" && u.length <= 2048))) return undefined;
+    if (!optInt(x.minMinutes, 0, 1440) || !optInt(x.maxMinutes, 0, 1440) || !optInt(x.maxAgeDays, 0, 3650)) return undefined;
+    if (x.medium !== undefined && x.medium !== null && x.medium !== "audio" && x.medium !== "video") return undefined;
+  }
+  return p;
+}
 
 const KEY = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 export const MAX_SETTINGS_PER_USER = 500;
@@ -48,11 +74,13 @@ const MAX_VALUE = 4096;
 export function cleanSetting(key: unknown, value: unknown): { key: string; json: string | null } {
   if (typeof key !== "string" || !KEY.test(key)) throw bad("setting key must be 1-64 letters, digits, '.', '_' or '-', starting with a letter");
   if (value === null || value === undefined) return { key, json: null };
-  const check = SETTINGS[key];
+  const check = SETTINGS[key] ?? (PLAYLIST_KEY.test(key) ? cleanPlaylist : undefined);
   if (check) {
     const v = check(value);
     if (v === undefined) throw bad(`invalid value for setting ${key}`);
-    return { key, json: JSON.stringify(v) };
+    const json = JSON.stringify(v);
+    if (json.length > MAX_VALUE) throw bad(`setting ${key} is too large (max ${MAX_VALUE} bytes of JSON)`);
+    return { key, json };
   }
   const json = JSON.stringify(value);
   if (json === undefined || json.length > MAX_VALUE) throw bad(`setting ${key} is too large (max ${MAX_VALUE} bytes of JSON)`);

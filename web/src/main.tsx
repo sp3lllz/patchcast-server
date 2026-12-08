@@ -97,13 +97,30 @@ function Home() {
 
 function Library() {
   const { data, error } = useData<{ podcasts: Podcast[] }>("/library");
+  const { data: pls } = useData<{ playlists: { id: string; name: string }[] }>("/playlists");
   return (
     <>
       <div class="head"><h1>Library</h1><A to="/add" class="btn tonal"><Icon n="add" /> Add</A></div><Err m={error} />
+      {!!pls?.playlists.length && <div class="actions" aria-label="Playlists"><span class="sub">Playlists</span>{pls.playlists.map((p) => <A to={`/playlist/${encodeURIComponent(p.id)}`} class="btn tonal" key={p.id}>{p.name}</A>)}</div>}
       <div class="grid">{data?.podcasts.map((p) => { const s = short(predict(p.releases)); return (
         <A to={`/podcast/${p.id}`} class="pod" key={p.id}><div class="wrap"><Art src={p.image} />{p.unplayed > 0 && <i class="badge">{p.unplayed > 999 ? "999+" : p.unplayed}</i>}</div>
           <b>{p.title}</b><span class="sub">{p.error ? <span class="late" title={p.error}>Refresh failed</span> : <span class={s.late ? "late" : ""}>{s.text}</span>}</span></A>); })}</div>
       {data && !data.podcasts.length && <Empty>No podcasts yet. <A to="/add">Add one</A> or import an OPML file in <A to="/settings">Settings</A>.</Empty>}
+    </>
+  );
+}
+
+/** 0.13.0: a playlist made in the apps, with the same rules (editing is in the apps). */
+function PlaylistPage({ id }: { id: string }) {
+  const { data, error } = useData<{ playlist: { name: string; rules: { downloadedOnly?: boolean } }; episodes: Episode[] }>(`/playlists/${encodeURIComponent(id)}`);
+  if (!data) return <Err m={error} />;
+  return (
+    <>
+      <div class="head"><h1>{data.playlist.name}</h1>
+        {!!data.episodes.length && <button class="btn tonal" onClick={() => attempt(async () => { const { items } = await api<{ items: Episode[] }>("GET", "/queue"); const have = new Set(items.map((e) => e.id)); await P.putQueue(items, [...items, ...data.episodes.filter((e) => !have.has(e.id))]); }, "Added to Up Next")}>Add all to Up Next</button>}</div>
+      <p class="sub">Playlists are made and edited in the Patchcast apps.{data.playlist.rules.downloadedOnly ? " “Downloaded only” is about downloads on a device, so it isn't applied here." : ""}</p>
+      {data.episodes.map((e) => <Row e={e} key={e.id} />)}
+      {!data.episodes.length && <Empty>No episode in your library fits these rules right now.</Empty>}
     </>
   );
 }
@@ -186,6 +203,7 @@ function PodcastPage({ id }: { id: number }) {
           <button class="btn" onClick={() => attempt(async () => { const r = await api("POST", "/refresh", { podcastId: id }); if (r.error) throw new Error(r.error); }, "Refreshed")}><Icon n="refresh" /> Refresh</button>
           {p.funding?.[0] && <a class="btn tonal" href={p.funding[0].url} target="_blank" rel="noopener noreferrer" title={`${p.funding[0].text} (opens the podcast's page)`}>♥ {p.funding[0].text}</a>}
           <label class="check"><input type="checkbox" checked={!!p.settings.exclude} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { exclude: e.currentTarget.checked }))} /> Exclude from New episodes</label>
+          {(["skipIntroSec", "skipOutroSec"] as const).map((k) => <label class="check" key={k}>{k === "skipIntroSec" ? "Skip intro" : "Skip outro"} <select value={String((p.settings as any)[k] ?? 0)} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { [k]: Number(e.currentTarget.value) || null }))}>{[...new Set([0, 10, 15, 30, 45, 60, 90, 120, Number((p.settings as any)[k] ?? 0)])].sort((a, b) => a - b).map((s) => <option value={String(s)}>{s ? `${s} s` : "Off"}</option>)}</select></label>)}
           <label class="check">Speed <select value={String(p.settings.speed ?? 1)} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { speed: Number(e.currentTarget.value) }))}>{[...new Set([0.8, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, p.settings.speed ?? 1])].sort().map((s) => <option value={String(s)}>{s}×</option>)}</select></label>
         </div>{p.subscribed && <><YouTubeChannel p={p} /><PrivateFeed p={p} /><BootlegFeed p={p} /></>}</div></div>
       {p.error && <p class="err">Last refresh failed: {p.error}</p>}
@@ -570,7 +588,7 @@ function PrefSelect<K extends keyof Prefs>({ k, label, options, unit = "" }: { k
   return <label class="check">{label} <select value={String(v)} onChange={(e) => { const o = list.find(([x]) => String(x) === e.currentTarget.value); if (o) void setPref(k, o[0]); }}>
     {list.map(([x, t]) => <option value={String(x)}>{t}</option>)}</select></label>;
 }
-function PrefToggle({ k, label }: { k: "autoQueueEnabled" | "autoDownloadEnabled" | "shuffleWhenQueueEnds" | "downloadWhileStreaming"; label: string }) {
+function PrefToggle({ k, label }: { k: "autoQueueEnabled" | "autoDownloadEnabled" | "shuffleWhenQueueEnds" | "downloadWhileStreaming" | "trimSilence" | "voiceBoost"; label: string }) {
   const v = useStore(prefs)[k];
   return <label class="check"><input type="checkbox" checked={v} onChange={(e) => void setPref(k, e.currentTarget.checked)} /> {label}</label>;
 }
@@ -594,6 +612,8 @@ function Settings() {
         <PrefSelect k="skipForwardSec" label="Skip forward" unit=" s" options={secs([10, 15, 20, 30, 45, 60, 90, 120])} /></div>
         <p class="sub">A podcast's own speed (on its page) wins over the default.</p>
         <div class="actions"><PrefToggle k="shuffleWhenQueueEnds" label="When Up Next ends, shuffle episodes from your podcasts" /></div>
+        <div class="actions"><PrefToggle k="trimSilence" label="Smart Speed: shorten silences" /><PrefToggle k="voiceBoost" label="Voice Boost: even out the volume" /></div>
+        <p class="sub">Smart Speed and Voice Boost work in the Patchcast apps; the browser plays episodes as they are.</p>
         <p class="sub">Plays random episodes from the podcasts you follow, favouring ones you haven't listened to in the last 30 days.</p></section>
       <section class="panel"><h2>New episodes</h2><div class="actions">
         <PrefToggle k="autoQueueEnabled" label="Add new episodes to Up Next" />
@@ -745,7 +765,7 @@ function App() {
   if (m === null) return <SignIn />;
   const nav = [["/", "home", "Home"], ["/library", "grid", "Library"], ["/queue", "queue", "Up Next"], ["/add", "add", "Add"], ["/settings", "gear", "Settings"]];
   const id = Number(p.split("/")[2]);
-  const page = p.startsWith("/podcast/") ? <PodcastPage id={id} key={p} /> : p.startsWith("/episode/") ? <EpisodePage id={id} key={p} /> : p === "/library" ? <Library /> : p === "/queue" ? <Queue /> : p === "/add" ? <Add /> : p === "/settings" ? <Settings /> : p === "/pair" ? <Pair /> : p.startsWith("/person") ? <PersonPage key={location.search} /> : <Home />;
+  const page = p.startsWith("/podcast/") ? <PodcastPage id={id} key={p} /> : p.startsWith("/episode/") ? <EpisodePage id={id} key={p} /> : p === "/library" ? <Library /> : p === "/queue" ? <Queue /> : p === "/add" ? <Add /> : p === "/settings" ? <Settings /> : p === "/pair" ? <Pair /> : p.startsWith("/person") ? <PersonPage key={location.search} /> : p.startsWith("/playlist/") ? <PlaylistPage id={decodeURIComponent(p.slice(10))} key={p} /> : <Home />;
   return <div class={`shell ${pl.ep ? "has-player" : ""}`}><nav><A to="/" class="brand"><img src={`${BASE}/icon.svg`} alt="" /><b>Patchcast</b></A>{nav.map(([to, n, l]) => <A to={to} class={`item ${p === to ? "on" : ""}`} key={to}><Icon n={n} /><span>{l}</span></A>)}</nav>
     <main><Banner />{page}</main><PlayerBar />{msg && <div class="toast" role="status">{msg}</div>}</div>;
 }
