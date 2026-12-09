@@ -19,11 +19,16 @@ export interface QueuePush { base: EpisodeRef[]; items: QueueRef[]; replace?: bo
 export interface SettingChange { key: string; value: unknown; changedAt?: number }
 /** Feature 6: 1 = thumbs up, -1 = thumbs down, 0 = none. */
 export interface RatingChange { feedUrl: string; rating: number; changedAt?: number }
+/** 26.12.1: a bookmark, a position in an episode with an optional note. Newest change per id wins; deleted = tombstone. */
+export interface BookmarkChange extends EpisodeRef { id: string; positionMs: number; note?: string; createdAt?: number; changedAt?: number; deleted?: boolean }
 export interface PushBody {
   pushId?: string; clientTime?: number; mode?: "merge" | "force";
   subscriptions?: SubscriptionChange[]; episodes?: EpisodeChange[]; queue?: QueuePush | null; settings?: SettingChange[]; ratings?: RatingChange[];
+  bookmarks?: BookmarkChange[];
 }
-export interface PushResult { rev: number; serverTime: number; subscriptions: number; episodes: number; queue: boolean; settings: number; ratings: number; skipped: number; duplicate?: boolean }
+export interface PushResult { rev: number; serverTime: number; subscriptions: number; episodes: number; queue: boolean; settings: number; ratings: number; bookmarks: number; skipped: number; duplicate?: boolean }
+export const MAX_BOOKMARK_NOTE = 2000, MAX_BOOKMARKS_PER_USER = 20_000;
+const BOOKMARK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Feature 7 (0.10.0): an episode with less than this left… */
 export const AUTO_FINISH_REMAINING_MS = 5 * 60_000;
@@ -110,9 +115,10 @@ export class SyncStore {
 
   push(userId: number, deviceId: string, body: PushBody): PushResult {
     if (typeof body !== "object" || !body) throw bad("body must be an object");
-    const subs = body.subscriptions ?? [], eps = body.episodes ?? [], sets = body.settings ?? [], rats = body.ratings ?? [];
-    if (!Array.isArray(subs) || !Array.isArray(eps) || !Array.isArray(sets) || !Array.isArray(rats)) throw bad("subscriptions, episodes, settings and ratings must be arrays");
+    const subs = body.subscriptions ?? [], eps = body.episodes ?? [], sets = body.settings ?? [], rats = body.ratings ?? [], marks = body.bookmarks ?? [];
+    if (!Array.isArray(subs) || !Array.isArray(eps) || !Array.isArray(sets) || !Array.isArray(rats) || !Array.isArray(marks)) throw bad("subscriptions, episodes, settings, ratings and bookmarks must be arrays");
     if (rats.length > 2000) throw bad("too many ratings in one push (max 2000)");
+    if (marks.length > 2000) throw bad("too many bookmarks in one push (max 2000)");
     if (subs.length > 2000 || eps.length > 5000 || sets.length > 200) throw bad("too many records in one push (max 2000 subscriptions, 5000 episodes, 200 settings)");
     const pushId = optStr(body.pushId, 100);
     const now = this.now();
@@ -138,7 +144,9 @@ export class SyncStore {
       for (const c of sets) if (this.applySetting(userId, deviceId, c, at, now, force)) nSets++; else skipped++;
       let nRats = 0;
       for (const r of rats) if (this.applyRating(userId, deviceId, r, at, force)) nRats++; else skipped++;
-      const res: PushResult = { rev: this.rev(userId), serverTime: now, subscriptions: nSubs, episodes: nEps, queue: q, settings: nSets, ratings: nRats, skipped };
+      let nMarks = 0;
+      for (const m of marks) if (this.applyBookmark(userId, deviceId, m, at, now, force)) nMarks++; else skipped++;
+      const res: PushResult = { rev: this.rev(userId), serverTime: now, subscriptions: nSubs, episodes: nEps, queue: q, settings: nSets, ratings: nRats, bookmarks: nMarks, skipped };
       if (pushId) {
         this.db.run("INSERT INTO pushes(user_id,push_id,response,at) VALUES(?,?,?,?)", userId, pushId, JSON.stringify(res), now);
         this.db.run("DELETE FROM pushes WHERE at<?", now - 14 * 86_400_000);
@@ -218,6 +226,42 @@ export class SyncStore {
       ON CONFLICT(user_id,feed_key) DO UPDATE SET rating=excluded.rating, changed_at=excluded.changed_at, rev=excluded.rev, updated_at=excluded.updated_at, device_id=excluded.device_id`,
       userId, key, url, c.rating, t, this.bump(userId), now, deviceId);
     return true;
+  }
+
+  /** 26.12.1: newest change per bookmark wins (ties keep the stored one unless forced); a deletion is a tombstone with no note. */
+  private applyBookmark(userId: number, deviceId: string, c: BookmarkChange, at: (t: unknown) => number, now: number, force: boolean): boolean {
+    if (typeof c !== "object" || !c) throw bad("each bookmark must be an object");
+    if (typeof c.id !== "string" || !BOOKMARK_ID.test(c.id)) throw bad("bookmark id must be 1-64 letters, digits, _ or -");
+    if (typeof c.positionMs !== "number" || !Number.isFinite(c.positionMs) || c.positionMs < 0 || c.positionMs > 1e10) throw bad("bookmark positionMs must be a number >= 0");
+    if (c.note != null && (typeof c.note !== "string" || c.note.length > MAX_BOOKMARK_NOTE)) throw bad(`bookmark note must be text (max ${MAX_BOOKMARK_NOTE} characters)`);
+    const url = normalizeFeedUrl(str(c.feedUrl, MAX_URL, "feedUrl"));
+    if (!url) throw bad("Invalid feed URL");
+    const r = this.resolve({ ...c, feedUrl: url });
+    const deleted = c.deleted ? 1 : 0, note = deleted ? "" : (c.note ?? ""), position = Math.round(c.positionMs);
+    const t = at(c.changedAt);
+    const cur = this.db.get("SELECT * FROM bookmarks WHERE user_id=? AND id=?", userId, c.id);
+    if (cur && (force ? t < cur.changed_at : t <= cur.changed_at)) return false;
+    if (cur && cur.deleted === deleted && cur.note === note && cur.position_ms === position && cur.feed_key === r.feedKey && cur.guid === r.guid) {
+      this.db.run("UPDATE bookmarks SET changed_at=? WHERE user_id=? AND id=?", t, userId, c.id);
+      return false;
+    }
+    if (!cur && (this.db.get("SELECT COUNT(*) n FROM bookmarks WHERE user_id=?", userId) as Row).n >= MAX_BOOKMARKS_PER_USER) throw bad(`too many bookmarks (max ${MAX_BOOKMARKS_PER_USER})`);
+    const created = cur?.created_at ?? (num(c.createdAt) != null ? at(c.createdAt) : now);
+    this.db.run(`INSERT INTO bookmarks(user_id,id,feed_key,feed_url,guid,enclosure_url,title,position_ms,note,created_at,deleted,changed_at,rev,updated_at,device_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(user_id,id) DO UPDATE SET feed_key=excluded.feed_key, feed_url=excluded.feed_url, guid=excluded.guid,
+        enclosure_url=COALESCE(excluded.enclosure_url, bookmarks.enclosure_url), title=COALESCE(excluded.title, bookmarks.title),
+        position_ms=excluded.position_ms, note=excluded.note, deleted=excluded.deleted, changed_at=excluded.changed_at,
+        rev=excluded.rev, updated_at=excluded.updated_at, device_id=excluded.device_id`,
+      userId, c.id, r.feedKey, r.feedUrl, r.guid, r.enclosureUrl, r.title, position, note, created, deleted, t, this.bump(userId), now, deviceId);
+    return true;
+  }
+
+  /** The user's bookmarks that aren't deleted, newest first (web player). */
+  bookmarks(userId: number, episode?: { feedKey: string; guid: string }): Row[] {
+    return episode
+      ? this.db.all("SELECT * FROM bookmarks WHERE user_id=? AND deleted=0 AND feed_key=? AND guid=? ORDER BY position_ms", userId, episode.feedKey, episode.guid)
+      : this.db.all("SELECT * FROM bookmarks WHERE user_id=? AND deleted=0 ORDER BY created_at DESC LIMIT 1000", userId);
   }
 
   /**
@@ -415,7 +459,8 @@ export class SyncStore {
     // Settings aren't per podcast: a feed= pull leaves them out.
     const sets = key ? [] : this.db.all("SELECT * FROM user_settings WHERE user_id=? AND rev>? ORDER BY rev LIMIT ?", userId, since, limit + 1);
     const rats = key ? [] : this.db.all("SELECT * FROM ratings WHERE user_id=? AND rev>? ORDER BY rev LIMIT ?", userId, since, limit + 1);
-    const all = [...subs, ...eps, ...sets, ...rats].sort((a, b) => a.rev - b.rev);
+    const marks = key ? [] : this.db.all("SELECT * FROM bookmarks WHERE user_id=? AND rev>? ORDER BY rev LIMIT ?", userId, since, limit + 1);
+    const all = [...subs, ...eps, ...sets, ...rats, ...marks].sort((a, b) => a.rev - b.rev);
     const hasMore = all.length > limit;
     const upto = hasMore ? all[limit - 1].rev : current;
     let queueRev = (this.db.get("SELECT MAX(rev) r FROM queue_items WHERE user_id=?", userId) as Row).r ?? 0;
@@ -434,6 +479,7 @@ export class SyncStore {
       episodes: eps.filter((e) => e.rev <= upto).map(stateOut),
       settings: sets.filter((x) => x.rev <= upto).map(settingOut),
       ratings: rats.filter((x) => x.rev <= upto).map((r) => ({ feedUrl: r.feed_url, rating: r.rating, changedAt: r.changed_at, rev: r.rev, updatedAt: r.updated_at, deviceId: r.device_id })),
+      bookmarks: marks.filter((x) => x.rev <= upto).map(bookmarkOut),
       // The whole ordered queue whenever any part of it changed (it is small); tombstones stay on the server.
       queue: !hasMore && !key && queueRev > since ? this.queue(userId).map((q) => ({
         feedUrl: q.feed_url, guid: q.guid, enclosureUrl: q.enclosure_url, title: q.title, auto: !!q.auto, addedAt: q.added_at })) : null,
@@ -453,6 +499,11 @@ export class SyncStore {
 export function subOut(s: Row) {
   return { feedUrl: s.feed_url, title: s.title, settings: JSON.parse(s.settings), deleted: !!s.deleted, addedAt: s.added_at, rev: s.rev, updatedAt: s.updated_at, deviceId: s.device_id };
 }
+export function bookmarkOut(b: Row) {
+  return { id: b.id, feedUrl: b.feed_url, guid: b.guid, enclosureUrl: b.enclosure_url, title: b.title, positionMs: b.position_ms, note: b.note,
+    createdAt: b.created_at, changedAt: b.changed_at, deleted: !!b.deleted, rev: b.rev, updatedAt: b.updated_at, deviceId: b.device_id };
+}
+
 export function settingOut(s: Row) {
   return { key: s.key, value: s.value == null ? null : JSON.parse(s.value), changedAt: s.changed_at, rev: s.rev, updatedAt: s.updated_at, deviceId: s.device_id };
 }

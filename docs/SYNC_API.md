@@ -57,6 +57,7 @@ Each user has a counter that increases with every stored change; each record car
   "episodes": [{"feedUrl","guid","enclosureUrl","title","pubDate","played","positionMs","positionAt","durationMs","lastPlayedAt","completedAt","rev","updatedAt","deviceId","deviceName"}],
   "queue": [{"feedUrl","guid","enclosureUrl","title","auto","addedAt"}] ,
   "settings": [{"key","value","changedAt","rev","updatedAt","deviceId"}],
+  "bookmarks": [{"id","feedUrl","guid","positionMs","note","deleted","changedAt","rev","…"}],
   "latest": { "…the most recently played unfinished episode, on any device…" } }
 ```
 - Continue with `since = rev` until `hasMore` is false, and only store `rev` after applying the page.
@@ -104,6 +105,18 @@ A personal thumbs up (`1`) / down (`-1`) / none (`0`) per podcast, keyed by feed
 again after resubscribing. Push `ratings: [{feedUrl, rating, changedAt}]`; newest change per feed wins (ties keep the stored one,
 `force` wins ties); any other value refuses the push. Pull returns `ratings: [{feedUrl, rating, changedAt, rev, updatedAt, deviceId}]`
 (not in `feed=` pulls). Web: `rating` in `/library` and `/podcasts/:id`; `PUT /podcasts/:id/rating {rating}`.
+
+### Bookmarks (26.12.1+)
+A bookmark is a position in an episode with an optional note. Push `bookmarks: [{id, feedUrl, guid, enclosureUrl, title, positionMs,
+note, createdAt, changedAt, deleted}]`: `id` is 1–64 letters, digits, `_` or `-`, made up by the app that creates it (a UUID);
+`positionMs` ≥ 0; `note` text up to 2000 characters (`""` = none). The episode is identified like positions (feed + GUID, else the
+enclosure). Per bookmark the newest `changedAt` wins (ties keep the stored one, `force` wins ties); `deleted: true` is a tombstone
+(the note is emptied) that an older edit can't bring back. A wrong record refuses the push. At most 2000 per push and 20 000 per user.
+Pull returns `bookmarks: [{id, feedUrl, guid, enclosureUrl, title, positionMs, note, createdAt, changedAt, deleted, rev, updatedAt,
+deviceId}]` (not in `feed=` pulls). The push answer counts them in `bookmarks`; a server before 26.12.1 has no such count (it ignores
+the field), so apps keep their bookmarks unconfirmed and push them again once the server knows them.
+Web: `GET /api/v1/bookmarks[?episode=<id>]`, `POST /api/v1/episodes/:id/bookmarks {positionMs, note}`, `PUT /api/v1/bookmarks/:id {note}`,
+`DELETE /api/v1/bookmarks/:id`.
 
 ### Nearly finished, abandoned (0.10+)
 An unplayed episode with less than 5 minutes left whose last position (a pause, stop or the last progress while playing) is at least

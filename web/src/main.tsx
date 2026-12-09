@@ -1,6 +1,6 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api, ApiError, BASE, setCsrf, whenUnauthorized, type Chapter, type Episode, type Person, type Podcast, type Transcript } from "./api.ts";
+import { api, ApiError, BASE, setCsrf, whenUnauthorized, type Bookmark, type Chapter, type Episode, type Person, type Podcast, type Transcript } from "./api.ts";
 import { ago, dataVersion, day, dur, fmt, say, Store, toast, useStore } from "./store.ts";
 import * as P from "./player.ts";
 import { prefs, loadPrefs, setPref, type Prefs } from "./settings.ts";
@@ -101,6 +101,7 @@ function Library() {
   return (
     <>
       <div class="head"><h1>Library</h1><A to="/add" class="btn tonal"><Icon n="add" /> Add</A></div><Err m={error} />
+      <div class="actions"><A to="/bookmarks" class="btn tonal">Bookmarks</A></div>
       {!!pls?.playlists.length && <div class="actions" aria-label="Playlists"><span class="sub">Playlists</span>{pls.playlists.map((p) => <A to={`/playlist/${encodeURIComponent(p.id)}`} class="btn tonal" key={p.id}>{p.name}</A>)}</div>}
       <div class="grid">{data?.podcasts.map((p) => { const s = short(predict(p.releases)); return (
         <A to={`/podcast/${p.id}`} class="pod" key={p.id}><div class="wrap"><Art src={p.image} />{p.unplayed > 0 && <i class="badge">{p.unplayed > 999 ? "999+" : p.unplayed}</i>}</div>
@@ -437,16 +438,52 @@ function PlayerMore({ id }: { id: number }) {
     <div class="menu" role="menu"><a role="menuitem" href={y.url} target="_blank" rel="noopener noreferrer">Watch on YouTube</a></div></details>;
 }
 
+// ------------------------------------------------------------ 26.12.1: bookmarks
+/** One tap: a bookmark at the playing position; the note can be added afterwards in the Bookmarks list. */
+const addBookmark = (id: number, ms: number) => attempt(() => api("POST", `/episodes/${id}/bookmarks`, { positionMs: Math.round(ms), note: "" }), `Bookmark added at ${fmt(ms)}`);
+function BookmarkBtn() {
+  const p = useStore(P.player);
+  if (!p.ep) return null;
+  return <button class="btn" title="Bookmark this moment" onClick={() => addBookmark(p.ep!.id, p.position)}>Bookmark</button>;
+}
+function BookmarkItem({ b, showEpisode, onSeek }: { b: Bookmark; showEpisode: boolean; onSeek: (b: Bookmark) => void }) {
+  const [note, setNote] = useState(b.note);
+  const save = () => { if (note !== b.note) void attempt(() => api("PUT", `/bookmarks/${encodeURIComponent(b.id)}`, { note }), "Note saved"); };
+  return <div class="bookmark">
+    <button class="btn tonal" onClick={() => onSeek(b)} title={`Play from ${fmt(b.positionMs)}`} disabled={!b.episode}><Icon n="play" /> {fmt(b.positionMs)}</button>
+    <div class="grow">{showEpisode && (b.episode ? <A to={`/episode/${b.episode.id}`}><b>{b.episode.title}</b></A> : <b>{b.title ?? "Episode not in your library"}</b>)}
+      {showEpisode && b.episode && <div class="sub">{b.episode.podcast}</div>}
+      <input class="note" type="text" maxLength={2000} placeholder="Add a note" aria-label={`Note for the bookmark at ${fmt(b.positionMs)}`} value={note}
+        onInput={(e) => setNote(e.currentTarget.value)} onBlur={save} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} /></div>
+    <Btn n="close" label={`Delete the bookmark at ${fmt(b.positionMs)}`} onClick={() => attempt(() => api("DELETE", `/bookmarks/${encodeURIComponent(b.id)}`), "Bookmark deleted")} />
+  </div>;
+}
+function BookmarkList({ episode, onSeek }: { episode?: number; onSeek: (b: Bookmark) => void }) {
+  const { data, error } = useData<{ bookmarks: Bookmark[] }>(episode ? `/bookmarks?episode=${episode}` : "/bookmarks");
+  if (!data) return <Err m={error} />;
+  if (!data.bookmarks.length) return <p class="sub">{episode ? "No bookmarks in this episode yet. Use Bookmark in the player to save the moment you're hearing." : ""}</p>;
+  return <div class="bookmarks">{data.bookmarks.map((b) => <BookmarkItem b={b} key={b.id} showEpisode={!episode} onSeek={onSeek} />)}</div>;
+}
+const playBookmark = (b: Bookmark) => b.episode && P.play(b.episode.id, b.positionMs);
+function BookmarksPage() {
+  const { data } = useData<{ bookmarks: Bookmark[] }>("/bookmarks");
+  return <><div class="head"><h1>Bookmarks</h1></div>
+    <BookmarkList onSeek={playBookmark} />
+    {data && !data.bookmarks.length && <Empty>No bookmarks yet. While an episode plays, Bookmark saves the moment, with a note if you like.</Empty>}</>;
+}
+
 /** Show notes, Chapters and Transcript in one segmented control; a tab only appears when the episode has that (0.11.0). */
 function EpisodePanels({ e, chapters, position, onSeek }: { e: Episode; chapters: Chapter[]; position: number | null; onSeek: (ms: number) => void }) {
   const n = chapters.filter((c) => !c.hidden).length;
-  const tabs = [["notes", "Show notes"], ...(n ? [["chapters", `Chapters (${n})`]] : []), ...(e.hasTranscript ? [["transcript", "Transcript"]] : [])] as [string, string][];
+  const nb = useData<{ bookmarks: Bookmark[] }>(`/bookmarks?episode=${e.id}`).data?.bookmarks.length ?? 0;
+  const tabs = [["notes", "Show notes"], ...(n ? [["chapters", `Chapters (${n})`]] : []), ...(e.hasTranscript ? [["transcript", "Transcript"]] : []), ...(nb ? [["bookmarks", `Bookmarks (${nb})`]] : [])] as [string, string][];
   const [tab, setTab] = useState("notes");
   const shown = tabs.some(([k]) => k === tab) ? tab : "notes";
   return <section>
     {tabs.length > 1 && <div class="tabs" role="tablist" aria-label="Episode details">{tabs.map(([k, label]) => <button role="tab" aria-selected={shown === k} class={shown === k ? "on" : ""} onClick={() => setTab(k)}>{label}</button>)}</div>}
     {shown === "chapters" ? <ChapterList chapters={chapters} position={position} onPick={onSeek} />
       : shown === "transcript" ? <TranscriptView ep={e} position={position} onSeek={onSeek} />
+      : shown === "bookmarks" ? <BookmarkList episode={e.id} onSeek={(b) => onSeek(b.positionMs)} />
       : <>{tabs.length === 1 && <h2>Show notes</h2>}{e.notes ? <Notes html={e.notes} duration={e.durationMs} onSeek={onSeek} /> : <p class="sub">No show notes.</p>}</>}
   </section>;
 }
@@ -707,15 +744,15 @@ function Controls() {
 const Speed = () => { const p = useStore(P.player); return <label class="sel" title="Playback speed"><select aria-label="Playback speed" value={String(p.speed)} onChange={(e) => P.setSpeed(Number(e.currentTarget.value))}>{[...new Set([0.8, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, p.speed])].sort((a, b) => a - b).map((s) => <option value={String(s)}>{s}×</option>)}</select></label>; };
 
 /** 0.10.0: Show notes and Chapters sit in the same bar as Speed and Sleep; one panel is shown at a time. */
-const panel = new Store<"notes" | "chapters" | "transcript" | null>(null);
+const panel = new Store<"notes" | "chapters" | "transcript" | "bookmarks" | null>(null);
 function PlayerBar() {
   const p = useStore(P.player), open = useStore(expanded), pick = useStore(panel);
   if (!p.ep) return null;
   const c = P.chapterAt(p.chapters, p.position), art = c?.image ?? p.art;
   const nChapters = p.chapters.filter((x) => !x.hidden).length;
   const hasT = !!p.ep.hasTranscript;
-  const shown = pick === "transcript" && hasT ? "transcript" : pick === "chapters" && nChapters ? "chapters" : pick === "notes" || !nChapters ? "notes" : "chapters";
-  const show = (x: "notes" | "chapters" | "transcript") => { panel.set(x); requestAnimationFrame(() => document.getElementById("now-panel")?.scrollIntoView({ behavior: "smooth", block: "start" })); };
+  const shown = pick === "bookmarks" ? "bookmarks" : pick === "transcript" && hasT ? "transcript" : pick === "chapters" && nChapters ? "chapters" : pick === "notes" || !nChapters ? "notes" : "chapters";
+  const show = (x: "notes" | "chapters" | "transcript" | "bookmarks") => { panel.set(x); requestAnimationFrame(() => document.getElementById("now-panel")?.scrollIntoView({ behavior: "smooth", block: "start" })); };
   return (
     <>
       {open && <div class="now" role="dialog" aria-label="Now playing"><div class="inner">
@@ -725,12 +762,14 @@ function PlayerBar() {
             <button class={`btn ${shown === "notes" ? "on" : ""}`} aria-pressed={shown === "notes"} aria-controls="now-panel" aria-label="Show notes" onClick={() => show("notes")}>Notes</button>
             {nChapters > 0 && <button class={`btn ${shown === "chapters" ? "on" : ""}`} aria-pressed={shown === "chapters"} aria-controls="now-panel" aria-label={`Chapters, ${nChapters}`} onClick={() => show("chapters")}>Chapters {nChapters}</button>}
             {hasT && <button class={`btn ${shown === "transcript" ? "on" : ""}`} aria-pressed={shown === "transcript"} aria-controls="now-panel" onClick={() => show("transcript")}>Transcript</button>}
+            <button class={`btn ${shown === "bookmarks" ? "on" : ""}`} aria-pressed={shown === "bookmarks"} aria-controls="now-panel" onClick={() => show("bookmarks")}>Bookmarks</button>
+            <BookmarkBtn />
             </div><div class="extras"><Volume /></div>{p.via === "proxy" && <div class="sub">Streaming through your server</div>}<Err m={p.error} /></div>
-          <div class="right" id="now-panel">{shown === "transcript" ? <><h3>Transcript</h3><TranscriptView ep={p.ep} position={p.position} onSeek={P.seek} /></>
+          <div class="right" id="now-panel">{shown === "bookmarks" ? <><h3>Bookmarks</h3><BookmarkList episode={p.ep.id} onSeek={(b) => P.seek(b.positionMs)} /></> : shown === "transcript" ? <><h3>Transcript</h3><TranscriptView ep={p.ep} position={p.position} onSeek={P.seek} /></>
             : shown === "chapters" ? <><h3>Chapters ({nChapters})</h3><ChapterList chapters={p.chapters} position={p.position} onPick={P.seek} /></>
             : <><h3>Show notes</h3><Notes html={p.ep.notes ?? ""} duration={p.duration} onSeek={P.seek} /></>}</div></div></div></div>}
       <div class="player"><div class="info" onClick={() => expanded.set(!open)} role="button" tabIndex={0} aria-label="Open player" onKeyDown={(e) => e.key === "Enter" && expanded.set(!open)}><Art src={art} /><div class="grow"><b>{p.ep.title}</b><span class="sub">{p.error ?? (c && !c.hidden ? c.title : p.ep.podcast)}</span></div></div>
-        <div class="mid"><Controls /><Seek /></div><div class="extras"><Speed /><SleepMenu /><Volume /></div></div>
+        <div class="mid"><Controls /><Seek /></div><div class="extras"><Speed /><SleepMenu /><BookmarkBtn /><Volume /></div></div>
     </>
   );
 }
@@ -765,7 +804,7 @@ function App() {
   if (m === null) return <SignIn />;
   const nav = [["/", "home", "Home"], ["/library", "grid", "Library"], ["/queue", "queue", "Up Next"], ["/add", "add", "Add"], ["/settings", "gear", "Settings"]];
   const id = Number(p.split("/")[2]);
-  const page = p.startsWith("/podcast/") ? <PodcastPage id={id} key={p} /> : p.startsWith("/episode/") ? <EpisodePage id={id} key={p} /> : p === "/library" ? <Library /> : p === "/queue" ? <Queue /> : p === "/add" ? <Add /> : p === "/settings" ? <Settings /> : p === "/pair" ? <Pair /> : p.startsWith("/person") ? <PersonPage key={location.search} /> : p.startsWith("/playlist/") ? <PlaylistPage id={decodeURIComponent(p.slice(10))} key={p} /> : <Home />;
+  const page = p.startsWith("/podcast/") ? <PodcastPage id={id} key={p} /> : p.startsWith("/episode/") ? <EpisodePage id={id} key={p} /> : p === "/library" ? <Library /> : p === "/queue" ? <Queue /> : p === "/add" ? <Add /> : p === "/settings" ? <Settings /> : p === "/pair" ? <Pair /> : p.startsWith("/person") ? <PersonPage key={location.search} /> : p.startsWith("/playlist/") ? <PlaylistPage id={decodeURIComponent(p.slice(10))} key={p} /> : p === "/bookmarks" ? <BookmarksPage /> : <Home />;
   return <div class={`shell ${pl.ep ? "has-player" : ""}`}><nav><A to="/" class="brand"><img src={`${BASE}/icon.svg`} alt="" /><b>Patchcast</b></A>{nav.map(([to, n, l]) => <A to={to} class={`item ${p === to ? "on" : ""}`} key={to}><Icon n={n} /><span>{l}</span></A>)}</nav>
     <main><Banner />{page}</main><PlayerBar />{msg && <div class="toast" role="status">{msg}</div>}</div>;
 }

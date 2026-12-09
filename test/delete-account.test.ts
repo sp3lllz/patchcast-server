@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Browser, Device, withAdmin, addUser, type Ctx } from "./helpers.ts";
 
 const FEED = "https://example.com/feed";
-const tables = ["devices", "sessions", "identities", "subscriptions", "episode_state", "queue_items", "pushes", "user_settings", "ratings"];
+const tables = ["devices", "sessions", "identities", "subscriptions", "episode_state", "queue_items", "pushes", "user_settings", "ratings", "bookmarks"];
 
 describe("delete my account (feature 8)", () => {
   let ctx: Ctx;
@@ -16,7 +16,7 @@ describe("delete my account (feature 8)", () => {
     const d = await new Device(ctx).login("Sam's phone", "sam");
     const other = await new Device(ctx).login("Patch's phone", "patch");
     for (const x of [d, other]) await x.push({ pushId: "p", subscriptions: [{ feedUrl: FEED, title: "X" }], episodes: [{ feedUrl: FEED, guid: "1", positionMs: 5000 }],
-      queue: { base: [], items: [{ feedUrl: FEED, guid: "1" }] }, settings: [{ key: "skipBackSec", value: 15 }], ratings: [{ feedUrl: FEED, rating: 1 }] });
+      queue: { base: [], items: [{ feedUrl: FEED, guid: "1" }] }, settings: [{ key: "skipBackSec", value: 15 }], ratings: [{ feedUrl: FEED, rating: 1 }], bookmarks: [{ id: "b1", feedUrl: FEED, guid: "1", positionMs: 1000 }] });
     assert.ok(Object.values(count(sam)).some((n) => n > 0));
     assert.equal((await d.req("DELETE", "/api/v1/me", { confirm: "wrong" })).status, 400, "needs the user name");
     assert.equal((await d.req("DELETE", "/api/v1/me", {})).status, 400);

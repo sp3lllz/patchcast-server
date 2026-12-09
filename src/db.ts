@@ -176,6 +176,19 @@ const MIGRATIONS: string[] = [
   ALTER TABLE feeds ADD COLUMN medium TEXT;
   ALTER TABLE feeds ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
   `,
+  // 26.12.1: bookmarks (a position in an episode with an optional note). id is made up by the app that creates it; a deleted one
+  // stays as a tombstone (note emptied) so the deletion syncs.
+  `
+  CREATE TABLE bookmarks (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL,
+    feed_key TEXT NOT NULL, feed_url TEXT NOT NULL, guid TEXT NOT NULL, enclosure_url TEXT, title TEXT,
+    position_ms INTEGER NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+    changed_at INTEGER NOT NULL, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, device_id TEXT,
+    PRIMARY KEY (user_id, id)
+  );
+  CREATE INDEX bookmarks_rev ON bookmarks(user_id, rev);
+  CREATE INDEX bookmarks_episode ON bookmarks(user_id, feed_key, guid);
+  `,
 ];
 
 function migrate(db: Db) {
