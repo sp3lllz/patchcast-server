@@ -10,6 +10,7 @@ import { Feeds } from "./feeds.ts";
 import { playlistsFrom, selectPlaylist } from "./playlists.ts";
 import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pickShuffle, MAX_BOOKMARK_NOTE, type EpisodeChange } from "./sync.ts";
 import { randomUUID } from "node:crypto";
+import { MAX_HITS, matches as searchMatches, notesSnippet, ordered as orderHits, term as searchTerm, transcriptHits, type Hit } from "./librarysearch.ts";
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
 import { declaredVideo, resolveYouTube, showChannel, videoId } from "./youtube.ts";
@@ -620,6 +621,37 @@ export async function buildApp(o: AppOptions) {
         if (r !== 1 && r !== -1 && r !== 0) throw new AuthError(400, "bad_request", "rating must be 1, -1 or 0");
         sync.push(p.userId, p.deviceId, { ratings: [{ feedUrl: f.url, rating: r, changedAt: Date.now() }] });
         return { rating: sync.rating(p.userId, f.key) };
+      });
+
+      // 26.12.1: search across the library (titles, show names, show notes, cached transcripts) of the user's shows.
+      a.get("/api/v1/library/search", async (req) => {
+        const u = P(req).userId, raw = String((req.query as any).q ?? "").slice(0, 200), t = searchTerm(raw);
+        if (!t) return { hits: [] };
+        const mine = `JOIN subscriptions sub ON sub.user_id=? AND sub.feed_key=f.key AND sub.deleted=0`;
+        const hits: Hit[] = [], seen = new Set<number>(), perShow = new Map<number, number>();
+        for (const r of db.all(`SELECT e.id, e.title, e.pub_date, e.feed_id, f.title ftitle FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} ORDER BY e.pub_date DESC`, u)) {
+          if (searchMatches(r.title ?? "", t)) { hits.push({ episodeId: r.id, kind: "title", snippet: r.title, atMs: null, pubDate: r.pub_date ?? null }); seen.add(r.id); }
+          else if (searchMatches(r.ftitle ?? "", t) && (perShow.get(r.feed_id) ?? 0) < 5) {
+            perShow.set(r.feed_id, (perShow.get(r.feed_id) ?? 0) + 1);
+            hits.push({ episodeId: r.id, kind: "show", snippet: r.ftitle, atMs: null, pubDate: r.pub_date ?? null }); seen.add(r.id);
+          }
+        }
+        const like = `%${raw.trim().replace(/[%_]/g, "")}%`;
+        for (const r of db.all(`SELECT e.id, e.description, e.pub_date FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} WHERE e.description LIKE ? ORDER BY e.pub_date DESC LIMIT 300`, u, like)) {
+          const s = seen.has(r.id) ? null : notesSnippet(r.description, t);
+          if (s) { hits.push({ episodeId: r.id, kind: "notes", snippet: s, atMs: null, pubDate: r.pub_date ?? null }); seen.add(r.id); }
+        }
+        for (const r of db.all(`SELECT e.id, e.transcript, e.pub_date FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} WHERE e.transcript LIKE ? ORDER BY e.pub_date DESC LIMIT 300`, u, like)) {
+          try { hits.push(...transcriptHits(JSON.parse(r.transcript), r.id, r.pub_date ?? null, t)); } catch { /* a broken cache entry */ }
+        }
+        const top = orderHits(hits).slice(0, MAX_HITS);
+        const rows = new Map<number, Row>();
+        const want = [...new Set(top.map((h) => h.episodeId))];
+        for (let i = 0; i < want.length; i += 500) {
+          const chunk = want.slice(i, i + 500);
+          for (const r of db.all(`${EP} WHERE e.id IN (${chunk.map(() => "?").join(",")})`, u, ...chunk)) rows.set(r.id, r);
+        }
+        return { hits: top.filter((h) => rows.has(h.episodeId)).map((h) => ({ kind: h.kind, snippet: h.snippet, atMs: h.atMs, episode: ep(rows.get(h.episodeId)!) })) };
       });
 
       // 26.12.1: bookmarks (a position with an optional note), the same records the apps sync.

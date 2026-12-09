@@ -84,3 +84,5 @@ form.inline { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; } form.inlin
 /* 0.11.4: an episode whose audio is the show's bootleg (early, unedited) recording */
 .bootleg { font-style:normal; font-size:.7rem; font-weight:800; letter-spacing:.05em; text-transform:uppercase; color:var(--late); border:1px solid currentColor; border-radius:999px; padding:0 6px; vertical-align:1px; }
 .bookmarks{display:flex;flex-direction:column;gap:.5rem}.bookmark{display:flex;gap:.75rem;align-items:flex-start}.bookmark .note{width:100%;margin-top:.25rem;padding:.35rem .5rem;border:1px solid var(--line,#8884);border-radius:6px;background:transparent;color:inherit;font:inherit}
+.hit .snippet{margin:-.25rem 0 .5rem 4.5rem}.hit .snippet b,.hit .snippet .textlink{color:var(--primary);font-weight:600;margin-right:.25rem}
+.libsearch{display:block;width:100%;max-width:520px;margin:0 0 12px;padding:10px 16px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:inherit;font:inherit}.hit .snippet button.textlink{background:none;border:0;padding:0;margin:0 .25rem 0 0;font:inherit;text-decoration:underline;cursor:pointer}

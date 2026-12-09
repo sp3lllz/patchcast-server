@@ -95,12 +95,38 @@ function Home() {
   );
 }
 
+/** 26.12.1: search across the library (titles, show notes, transcripts); a transcript line plays from its time. */
+interface LibraryHit { kind: "title" | "show" | "notes" | "transcript"; snippet: string; atMs: number | null; episode: Episode }
+function LibrarySearch({ q }: { q: string }) {
+  const [hits, setHits] = useState<LibraryHit[] | null>(null), [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => api<{ hits: LibraryHit[] }>("GET", `/library/search?q=${encodeURIComponent(q)}`).then((r) => live && (setHits(r.hits), setErr(null)), (e) => live && setErr(e.message)), 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [q]);
+  if (err) return <Err m={err} />;
+  if (!hits) return <p class="sub">Searching…</p>;
+  if (!hits.length) return <p class="sub" role="status">Nothing in your library matches “{q}”.</p>;
+  return <section aria-label="Search results">{hits.map((h) => (
+    <div class="hit" key={`${h.episode.id}-${h.kind}-${h.atMs ?? ""}`}>
+      <Row e={h.episode} />
+      {(h.kind === "notes" || h.kind === "transcript") && <p class="sub snippet">
+        {h.kind === "transcript" && h.atMs !== null
+          ? <button class="textlink" onClick={() => P.play(h.episode.id, h.atMs!)} title={`Play from ${fmt(h.atMs)}`}>Transcript {fmt(h.atMs)}</button>
+          : <b>{h.kind === "notes" ? "Show notes" : "Transcript"}</b>} {h.snippet}</p>}
+    </div>))}</section>;
+}
+
 function Library() {
   const { data, error } = useData<{ podcasts: Podcast[] }>("/library");
+  const [q, setQ] = useState("");
+  const searching = q.trim().length >= 2;
   const { data: pls } = useData<{ playlists: { id: string; name: string }[] }>("/playlists");
   return (
     <>
       <div class="head"><h1>Library</h1><A to="/add" class="btn tonal"><Icon n="add" /> Add</A></div><Err m={error} />
+      <input type="search" class="libsearch" placeholder="Search your episodes: titles, show notes, transcripts" aria-label="Search your episodes" value={q} onInput={(e) => setQ(e.currentTarget.value)} />
+      {searching && <LibrarySearch q={q.trim()} />}
       <div class="actions"><A to="/bookmarks" class="btn tonal">Bookmarks</A></div>
       {!!pls?.playlists.length && <div class="actions" aria-label="Playlists"><span class="sub">Playlists</span>{pls.playlists.map((p) => <A to={`/playlist/${encodeURIComponent(p.id)}`} class="btn tonal" key={p.id}>{p.name}</A>)}</div>}
       <div class="grid">{data?.podcasts.map((p) => { const s = short(predict(p.releases)); return (

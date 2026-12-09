@@ -189,6 +189,10 @@ progress made elsewhere. Back off exponentially on errors; keep changes until a 
 
 ## Web client API (same authentication)
 `GET /library`, `/podcasts/:id`, `/episodes/:id`, `/episodes/:id/chapters`, `/new?days=14`, `/queue`, `/latest`, `/search?q=` · `PUT /queue {base:[id],items:[id],auto:[id]}` ·
+`GET /library/search?q=` (26.12.1+) → `{hits:[{kind:"title"|"show"|"notes"|"transcript", snippet, atMs, episode}]}` search across the user's
+shows: episode titles, show names (newest 5 episodes per show), the visible text of show notes (not their HTML) and transcripts the server has
+already fetched; case and accents ignored, at least 2 characters, at most 3 lines per transcript and 100 hits; `atMs` = start of a timed
+transcript line. Same rules as the apps (`src/librarysearch.ts`) ·
 `GET /shuffle?exclude=<episodeId>` (0.10+) → `{episode}` a weighted random episode of a subscribed podcast ·
 `GET /history?limit=50` (0.10+) → `{episodes}` most recently played first, queued ones left out ·
 `GET /episodes/:id/transcript` (0.11+) → `{timed, lines:[{startMs,endMs,speaker,text}], source:"vtt"|"srt"|"json"|"html"|"text", language}` from the feed's `podcast:transcript` (best link: VTT, SRT, JSON, HTML, text; fetched once, then cached); `404 no_transcript` when the episode has none or it can't be read. Episodes carry `hasTranscript` ·
