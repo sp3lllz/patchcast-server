@@ -636,12 +636,12 @@ export async function buildApp(o: AppOptions) {
             hits.push({ episodeId: r.id, kind: "show", snippet: r.ftitle, atMs: null, pubDate: r.pub_date ?? null }); seen.add(r.id);
           }
         }
-        const like = `%${raw.trim().replace(/[%_]/g, "")}%`;
-        for (const r of db.all(`SELECT e.id, e.description, e.pub_date FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} WHERE e.description LIKE ? ORDER BY e.pub_date DESC LIMIT 300`, u, like)) {
+        const like = `%${raw.trim().replace(/[\\%_]/g, (c) => "\\" + c)}%`; // %, _ and \ are searched as themselves
+        for (const r of db.all(`SELECT e.id, e.description, e.pub_date FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} WHERE e.description LIKE ? ESCAPE '\\' ORDER BY e.pub_date DESC LIMIT 300`, u, like)) {
           const s = seen.has(r.id) ? null : notesSnippet(r.description, t);
           if (s) { hits.push({ episodeId: r.id, kind: "notes", snippet: s, atMs: null, pubDate: r.pub_date ?? null }); seen.add(r.id); }
         }
-        for (const r of db.all(`SELECT e.id, e.transcript, e.pub_date FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} WHERE e.transcript LIKE ? ORDER BY e.pub_date DESC LIMIT 300`, u, like)) {
+        for (const r of db.all(`SELECT e.id, e.transcript, e.pub_date FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} WHERE e.transcript LIKE ? ESCAPE '\\' ORDER BY e.pub_date DESC LIMIT 300`, u, like)) {
           try { hits.push(...transcriptHits(JSON.parse(r.transcript), r.id, r.pub_date ?? null, t)); } catch { /* a broken cache entry */ }
         }
         const top = orderHits(hits).slice(0, MAX_HITS);
