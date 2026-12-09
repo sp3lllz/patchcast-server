@@ -8,7 +8,9 @@ import { Auth, AuthError, RateLimiter, SESSION_MS, safeEqual, type Principal } f
 import { Events } from "./events.ts";
 import { Feeds } from "./feeds.ts";
 import { playlistsFrom, selectPlaylist } from "./playlists.ts";
-import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pickShuffle, type EpisodeChange } from "./sync.ts";
+import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pickShuffle, MAX_BOOKMARK_NOTE, type EpisodeChange } from "./sync.ts";
+import { randomUUID } from "node:crypto";
+import { MAX_HITS, matches as searchMatches, notesSnippet, ordered as orderHits, term as searchTerm, transcriptHits, type Hit } from "./librarysearch.ts";
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
 import { declaredVideo, resolveYouTube, showChannel, videoId } from "./youtube.ts";
@@ -619,6 +621,79 @@ export async function buildApp(o: AppOptions) {
         if (r !== 1 && r !== -1 && r !== 0) throw new AuthError(400, "bad_request", "rating must be 1, -1 or 0");
         sync.push(p.userId, p.deviceId, { ratings: [{ feedUrl: f.url, rating: r, changedAt: Date.now() }] });
         return { rating: sync.rating(p.userId, f.key) };
+      });
+
+      // 26.12.1: search across the library (titles, show names, show notes, cached transcripts) of the user's shows.
+      a.get("/api/v1/library/search", async (req) => {
+        const u = P(req).userId, raw = String((req.query as any).q ?? "").slice(0, 200), t = searchTerm(raw);
+        if (!t) return { hits: [] };
+        const mine = `JOIN subscriptions sub ON sub.user_id=? AND sub.feed_key=f.key AND sub.deleted=0`;
+        const hits: Hit[] = [], seen = new Set<number>(), perShow = new Map<number, number>();
+        for (const r of db.all(`SELECT e.id, e.title, e.pub_date, e.feed_id, f.title ftitle FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} ORDER BY e.pub_date DESC`, u)) {
+          if (searchMatches(r.title ?? "", t)) { hits.push({ episodeId: r.id, kind: "title", snippet: r.title, atMs: null, pubDate: r.pub_date ?? null }); seen.add(r.id); }
+          else if (searchMatches(r.ftitle ?? "", t) && (perShow.get(r.feed_id) ?? 0) < 5) {
+            perShow.set(r.feed_id, (perShow.get(r.feed_id) ?? 0) + 1);
+            hits.push({ episodeId: r.id, kind: "show", snippet: r.ftitle, atMs: null, pubDate: r.pub_date ?? null }); seen.add(r.id);
+          }
+        }
+        const like = `%${raw.trim().replace(/[%_]/g, "")}%`;
+        for (const r of db.all(`SELECT e.id, e.description, e.pub_date FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} WHERE e.description LIKE ? ORDER BY e.pub_date DESC LIMIT 300`, u, like)) {
+          const s = seen.has(r.id) ? null : notesSnippet(r.description, t);
+          if (s) { hits.push({ episodeId: r.id, kind: "notes", snippet: s, atMs: null, pubDate: r.pub_date ?? null }); seen.add(r.id); }
+        }
+        for (const r of db.all(`SELECT e.id, e.transcript, e.pub_date FROM episodes e JOIN feeds f ON f.id=e.feed_id ${mine} WHERE e.transcript LIKE ? ORDER BY e.pub_date DESC LIMIT 300`, u, like)) {
+          try { hits.push(...transcriptHits(JSON.parse(r.transcript), r.id, r.pub_date ?? null, t)); } catch { /* a broken cache entry */ }
+        }
+        const top = orderHits(hits).slice(0, MAX_HITS);
+        const rows = new Map<number, Row>();
+        const want = [...new Set(top.map((h) => h.episodeId))];
+        for (let i = 0; i < want.length; i += 500) {
+          const chunk = want.slice(i, i + 500);
+          for (const r of db.all(`${EP} WHERE e.id IN (${chunk.map(() => "?").join(",")})`, u, ...chunk)) rows.set(r.id, r);
+        }
+        return { hits: top.filter((h) => rows.has(h.episodeId)).map((h) => ({ kind: h.kind, snippet: h.snippet, atMs: h.atMs, episode: ep(rows.get(h.episodeId)!) })) };
+      });
+
+      // 26.12.1: bookmarks (a position with an optional note), the same records the apps sync.
+      const bookmarkOutWeb = (u: number, b: Row) => {
+        const e = db.get(`${EP} WHERE f.key=? AND e.guid=?`, u, b.feed_key, b.guid);
+        return { id: b.id, positionMs: b.position_ms, note: b.note, createdAt: b.created_at, title: e?.title ?? b.title ?? null, episode: e ? ep(e) : null };
+      };
+      const bookmarkRow = (u: number, id: string) => {
+        const b = db.get("SELECT * FROM bookmarks WHERE user_id=? AND id=? AND deleted=0", u, id);
+        if (!b) throw new AuthError(404, "not_found", "Bookmark not found");
+        return b;
+      };
+      const noteOf = (v: unknown) => {
+        if (v == null) return "";
+        if (typeof v !== "string" || v.length > MAX_BOOKMARK_NOTE) throw new AuthError(400, "bad_request", `note must be text (max ${MAX_BOOKMARK_NOTE} characters)`);
+        return v;
+      };
+      a.get("/api/v1/bookmarks", async (req) => {
+        const u = P(req).userId, q = Number((req.query as any).episode);
+        if (q) {
+          const e = episodeOf(u, q);
+          return { bookmarks: sync.bookmarks(u, { feedKey: e.feed_key, guid: e.guid }).map((b) => bookmarkOutWeb(u, b)) };
+        }
+        return { bookmarks: sync.bookmarks(u).map((b) => bookmarkOutWeb(u, b)) };
+      });
+      a.post("/api/v1/episodes/:id/bookmarks", async (req) => {
+        const p = P(req), b = (req.body ?? {}) as any, e = episodeOf(p.userId, num((req.params as any).id));
+        const position = Number(b.positionMs);
+        if (typeof b.positionMs !== "number" || !Number.isFinite(position) || position < 0) throw new AuthError(400, "bad_request", "positionMs must be a number >= 0");
+        const id = randomUUID(), now = Date.now();
+        sync.push(p.userId, p.deviceId, { bookmarks: [{ ...ref(e), id, positionMs: Math.round(position), note: noteOf(b.note), createdAt: now, changedAt: now }] });
+        return { bookmark: bookmarkOutWeb(p.userId, bookmarkRow(p.userId, id)) };
+      });
+      a.put("/api/v1/bookmarks/:id", async (req) => {
+        const p = P(req), cur = bookmarkRow(p.userId, String((req.params as any).id)), note = noteOf((req.body as any)?.note);
+        sync.push(p.userId, p.deviceId, { bookmarks: [{ id: cur.id, feedUrl: cur.feed_url, guid: cur.guid, positionMs: cur.position_ms, note, changedAt: Math.max(Date.now(), cur.changed_at + 1) }] });
+        return { bookmark: bookmarkOutWeb(p.userId, bookmarkRow(p.userId, cur.id)) };
+      });
+      a.delete("/api/v1/bookmarks/:id", async (req) => {
+        const p = P(req), cur = bookmarkRow(p.userId, String((req.params as any).id));
+        sync.push(p.userId, p.deviceId, { bookmarks: [{ id: cur.id, feedUrl: cur.feed_url, guid: cur.guid, positionMs: cur.position_ms, deleted: true, changedAt: Math.max(Date.now(), cur.changed_at + 1) }] });
+        return { deleted: true };
       });
 
       // ---- settings that follow the user (0.10.0)

@@ -34,3 +34,5 @@ export interface Podcast {
 export interface Person { name: string; role: string; group: string; img: string | null; href: string | null; /** the feed's own picture address (0.11.4) */ imgUrl?: string | null }
 export interface TranscriptLine { startMs: number | null; endMs: number | null; speaker: string | null; text: string }
 export interface Transcript { timed: boolean; lines: TranscriptLine[]; source: string; language: string | null }
+/** 26.12.1: a bookmark (a position in an episode with an optional note), synced with the apps. */
+export interface Bookmark { id: string; positionMs: number; note: string; createdAt: number; title: string | null; episode: Episode | null }
