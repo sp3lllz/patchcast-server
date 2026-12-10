@@ -1,4 +1,4 @@
-import { decodeEntities } from "./feed.ts";
+import { decodeEntities, safeMs } from "./feed.ts";
 
 /**
  * Podcasting 2.0 transcripts (podcast:transcript). The same rules live in the apps (Android `Transcripts.kt`,
@@ -81,10 +81,10 @@ function parseJson(body: string): TranscriptLine[] {
   try { root = JSON.parse(body); } catch { return []; }
   const segs = Array.isArray(root?.segments) ? root.segments : [];
   return segs.flatMap((s: any) => {
-    const start = Number(s?.startTime), text = typeof s?.body === "string" ? clean(s.body) : "";
-    if (!Number.isFinite(start) || start < 0 || !text) return [];
+    const start = Number(s?.startTime), startMs = safeMs(start), text = typeof s?.body === "string" ? clean(s.body) : "";
+    if (startMs === null || !text) return [];
     const end = Number(s?.endTime);
-    return [{ startMs: Math.round(start * 1000), endMs: Number.isFinite(end) && end > start ? Math.round(end * 1000) : null,
+    return [{ startMs, endMs: end > start ? safeMs(end) : null,
       speaker: typeof s?.speaker === "string" ? speakerName(s.speaker) : null, text }];
   });
 }

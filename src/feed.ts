@@ -23,7 +23,7 @@ export interface Alternate { type: string; url: string; bitrate: number | null; 
  */
 export function parseAlternates(els: El[]): Alternate[] {
   const out: Alternate[] = [];
-  const pos = (s: string | undefined) => { const n = Number(s); return Number.isFinite(n) && n > 0 ? Math.round(n) : null; };
+  const pos = (s: string | undefined) => { const n = Number(s); return n > 0 && n < 1e15 ? Math.round(n) : null; };
   for (const e of els) {
     const type = (e.attrs.type ?? "").trim().toLowerCase();
     const url = e.children.filter((c) => c.name === "podcast:source").map((c) => httpUrl(c.attrs.uri)).find(Boolean) ?? null;
@@ -221,7 +221,7 @@ export function parseFeed(xml: string): ParsedFeed {
 }
 
 const clean = (s: string | null) => (s ? decodeEntities(s).trim() : s);
-const int = (s: string | null | undefined) => { const n = Number((s ?? "").trim()); return s && Number.isInteger(n) ? n : null; };
+const int = (s: string | null | undefined) => { const n = Number((s ?? "").trim()); return s && Number.isSafeInteger(n) ? n : null; };
 
 function pick(item: El) {
   return {
@@ -317,14 +317,18 @@ function transcriptLinks(els: El[]): { transcripts?: ParsedEpisode["transcripts"
 
 export const httpUrl = (s: string | null | undefined) => (s && /^https?:\/\//i.test(s.trim()) ? s.trim() : null);
 
+/** Seconds from a feed or chapter file as whole ms; null past a thousand years (garbage, as in the apps). Apps that read whole numbers
+ *  (Apple TV) couldn't load any list with such an episode in it. */
+export const safeMs = (secs: number): number | null => (Number.isFinite(secs) && secs >= 0 && secs < 3e10 ? Math.round(secs * 1000) : null);
+
 export function parseDuration(s: string | null | undefined): number | null {
   if (!s) return null;
   const t = s.trim().toLowerCase();
-  if (/^\d+(\.\d+)?$/.test(t)) return Math.round(Number(t) * 1000) || null;
-  if (/^\d+(:\d+){1,2}(\.\d+)?$/.test(t)) return Math.round(t.split(":").reduce((a, p) => a * 60 + Number(p), 0) * 1000) || null;
+  if (/^\d+(\.\d+)?$/.test(t)) return safeMs(Number(t)) || null;
+  if (/^\d+(:\d+){1,2}(\.\d+)?$/.test(t)) return safeMs(t.split(":").reduce((a, p) => a * 60 + Number(p), 0)) || null;
   let total = 0, hit = false;
   for (const m of t.matchAll(/(\d+(?:\.\d+)?)\s*(h|m|s)/g)) { hit = true; total += Number(m[1]) * { h: 3600, m: 60, s: 1 }[m[2] as "h" | "m" | "s"]; }
-  return hit && total > 0 ? Math.round(total * 1000) : null;
+  return hit && total > 0 ? safeMs(total) : null;
 }
 
 export function parseDate(s: string | null | undefined): number | null {
@@ -341,7 +345,7 @@ export function parseDate(s: string | null | undefined): number | null {
 export function parseNpt(s: string | null | undefined): number | null {
   if (!s || !/^[\d:.]+$/.test(s.trim())) return null;
   const n = s.trim().split(":").reduce((a, p) => a * 60 + Number(p), 0);
-  return Number.isFinite(n) ? Math.round(n * 1000) : null;
+  return safeMs(n);
 }
 
 export function normalizeChapters(list: Chapter[]): Chapter[] {
@@ -356,11 +360,11 @@ export function parseJsonChapters(text: string): Chapter[] {
   const root = JSON.parse(text.replace(/^﻿/, "").trim());
   if (!Array.isArray(root?.chapters)) return [];
   return normalizeChapters(root.chapters.flatMap((c: any) => {
-    const start = Number(c?.startTime);
-    if (!Number.isFinite(start) || start < 0) return [];
+    const start = Number(c?.startTime), startMs = safeMs(start);
+    if (startMs === null) return [];
     const end = Number(c.endTime);
-    return [{ startMs: Math.round(start * 1000), title: String(c.title ?? ""), image: httpUrl(c.img), url: httpUrl(c.url),
-      endMs: Number.isFinite(end) && end > start ? Math.round(end * 1000) : null, hidden: c.toc === false }];
+    return [{ startMs, title: String(c.title ?? ""), image: httpUrl(c.img), url: httpUrl(c.url),
+      endMs: end > start ? safeMs(end) : null, hidden: c.toc === false }];
   }));
 }
 
