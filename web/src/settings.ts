@@ -10,6 +10,8 @@ export interface Prefs {
   shuffleWhenQueueEnds: boolean; downloadWhileStreaming: boolean;
   /** 0.13.0 Smart Speed / Voice Boost defaults: synced for the apps (the browser can't process the audio). */
   trimSilence: boolean; voiceBoost: boolean;
+  /** 26.12.2: for the phone apps. */
+  shakeToExtendSleep: boolean;
 }
 export const DEFAULTS: Prefs = {
   defaultSpeed: 1, skipBackSec: 10, skipForwardSec: 30,
@@ -17,7 +19,7 @@ export const DEFAULTS: Prefs = {
   autoDownloadEnabled: true, retentionMode: "KEEP_LATEST", retentionKeep: 3,
   themeMode: "SYSTEM", dynamicColor: true,
   shuffleWhenQueueEnds: false, downloadWhileStreaming: true,
-  trimSilence: false, voiceBoost: false,
+  trimSilence: false, voiceBoost: false, shakeToExtendSleep: true,
 };
 
 const cached = (() => { try { return JSON.parse(localStorage.getItem("prefs") ?? "{}"); } catch { return {}; } })();

@@ -2,10 +2,11 @@ import { introPoint, outroPoint, crossed } from "./introoutro.ts";
 import { api, ApiError, type Chapter, type Episode, type Podcast } from "./api.ts";
 import { Store, dataVersion, fmt, say } from "./store.ts";
 import { prefs } from "./settings.ts";
+import { chapterEnd } from "./sleep.ts";
 
 export interface PlayerState {
   ep: Episode | null; chapters: Chapter[]; art: string | null; playing: boolean; buffering: boolean; position: number; duration: number; speed: number; volume: number;
-  error: string | null; via: "direct" | "proxy"; sleepAt: number | null; sleepEnd: boolean;
+  error: string | null; via: "direct" | "proxy"; sleepAt: number | null; sleepEnd: false | "episode" | "chapter";
 }
 export const player = new Store<PlayerState>({
   ep: null, chapters: [], art: null, playing: false, buffering: false, position: 0, duration: 0, speed: 1, volume: Number(localStorage.getItem("volume") ?? 1), error: null, via: "direct", sleepAt: null, sleepEnd: false,
@@ -123,6 +124,9 @@ audio.addEventListener("timeupdate", () => {
   if (before !== now) setMeta();
   if (!audio.paused && Date.now() - lastPush > 20_000) push();
   if (s.sleepAt && Date.now() >= s.sleepAt) { player.patch({ sleepAt: null }); audio.pause(); }
+  // 26.12.2 end of chapter: stop exactly where the next one starts.
+  const end = s.sleepEnd === "chapter" && !audio.paused ? chapterEnd(s.chapters, prev, posMs) : null;
+  if (end !== null) { player.patch({ sleepEnd: false }); audio.pause(); audio.currentTime = end / 1000; }
   if ("mediaSession" in navigator && Number.isFinite(audio.duration)) {
     try { navigator.mediaSession.setPositionState({ duration: audio.duration, position: Math.min(audio.currentTime, audio.duration), playbackRate: audio.playbackRate }); } catch {}
   }
