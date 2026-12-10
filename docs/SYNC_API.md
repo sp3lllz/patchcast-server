@@ -147,6 +147,7 @@ another device already stored wins and the server only takes yours when it has n
 | `accentColor` (0.12+) | id (1–64 letters, digits, `.`, `_`, `-`): the Apple apps' accent colour (`indigo`, `blue`, `teal`, `green`, `purple`, `pink`, `red`, `orange`, `graphite`). Android and the web player don't use it | `"indigo"` |
 | `trimSilence` (0.13+) | boolean: Smart Speed, shorten silences while playing (each show can override it) | false |
 | `voiceBoost` (0.13+) | boolean: Voice Boost, level the volume so quiet voices are easier to hear (each show can override it) | false |
+| `shakeToExtendSleep` (26.12.2+) | boolean: on phones, shaking adds 5 minutes in the sleep timer's last minute and just after it stopped playback. Older servers store it like any other key | true |
 | `playlist.<id>` (0.13+) | a playlist (see Playlists below); `null` = deleted | none |
 | `appIcon` (0.12+) | id as above: the app icon, the same ids on every platform (`default`, and today the placeholders `test1`, `test2`). Not on Mac, Apple TV or the web | `"default"` |
 

@@ -56,5 +56,10 @@ describe("GET /api/v1/library/search", () => {
     assert.match(r.json.hits[2].snippet, /Guest: then a zebra walked in/);
     assert.deepEqual((await w.req("GET", "/api/v1/library/search?q=quokka")).json.hits, [], "links in the notes don't count");
     assert.deepEqual((await w.req("GET", "/api/v1/library/search?q=z")).json.hits, []);
+    // 26.12.2: % and _ are searched as themselves (they were dropped, so "snake_case" looked for "snakecase").
+    ep(mine, "d", "Code", "<p>We use snake_case and 100% effort</p>", null, 0);
+    assert.deepEqual((await w.req("GET", `/api/v1/library/search?q=${encodeURIComponent("snake_case")}`)).json.hits.map((h: any) => h.episode.title), ["Code"]);
+    assert.deepEqual((await w.req("GET", `/api/v1/library/search?q=${encodeURIComponent("100%")}`)).json.hits.map((h: any) => h.episode.title), ["Code"]);
+    assert.deepEqual((await w.req("GET", `/api/v1/library/search?q=${encodeURIComponent("snake%case")}`)).json.hits, [], "% is not a wildcard");
   });
 });

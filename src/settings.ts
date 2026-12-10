@@ -41,6 +41,8 @@ export const SETTINGS: Record<string, Check> = {
   // 0.13.0 Smart Speed / Voice Boost defaults (each show can override them in its own settings).
   trimSilence: bool,
   voiceBoost: bool,
+  // 26.12.2: shaking the phone adds 5 minutes to a sleep timer that is about to stop playback or just did (phone apps).
+  shakeToExtendSleep: bool,
 };
 
 /** 0.13.0 playlists: one setting per playlist, `playlist.<id>`, so two devices editing different playlists never clash. */

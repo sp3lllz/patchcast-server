@@ -1,3 +1,4 @@
+import { extended } from "./sleep.ts";
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, BASE, setCsrf, whenUnauthorized, type Bookmark, type Chapter, type Episode, type Person, type Podcast, type Transcript } from "./api.ts";
@@ -651,7 +652,7 @@ function PrefSelect<K extends keyof Prefs>({ k, label, options, unit = "" }: { k
   return <label class="check">{label} <select value={String(v)} onChange={(e) => { const o = list.find(([x]) => String(x) === e.currentTarget.value); if (o) void setPref(k, o[0]); }}>
     {list.map(([x, t]) => <option value={String(x)}>{t}</option>)}</select></label>;
 }
-function PrefToggle({ k, label }: { k: "autoQueueEnabled" | "autoDownloadEnabled" | "shuffleWhenQueueEnds" | "downloadWhileStreaming" | "trimSilence" | "voiceBoost"; label: string }) {
+function PrefToggle({ k, label }: { k: "autoQueueEnabled" | "autoDownloadEnabled" | "shuffleWhenQueueEnds" | "downloadWhileStreaming" | "trimSilence" | "voiceBoost" | "shakeToExtendSleep"; label: string }) {
   const v = useStore(prefs)[k];
   return <label class="check"><input type="checkbox" checked={v} onChange={(e) => void setPref(k, e.currentTarget.checked)} /> {label}</label>;
 }
@@ -676,7 +677,8 @@ function Settings() {
         <p class="sub">A podcast's own speed (on its page) wins over the default.</p>
         <div class="actions"><PrefToggle k="shuffleWhenQueueEnds" label="When Up Next ends, shuffle episodes from your podcasts" /></div>
         <div class="actions"><PrefToggle k="trimSilence" label="Smart Speed: shorten silences" /><PrefToggle k="voiceBoost" label="Voice Boost: even out the volume" /></div>
-        <p class="sub">Smart Speed and Voice Boost work in the Patchcast apps; the browser plays episodes as they are.</p>
+        <div class="actions"><PrefToggle k="shakeToExtendSleep" label="Shake the phone to extend the sleep timer" /></div>
+        <p class="sub">Smart Speed, Voice Boost and shaking work in the Patchcast apps; the browser plays episodes as they are.</p>
         <p class="sub">Plays random episodes from the podcasts you follow, favouring ones you haven't listened to in the last 30 days.</p></section>
       <section class="panel"><h2>New episodes</h2><div class="actions">
         <PrefToggle k="autoQueueEnabled" label="Add new episodes to Up Next" />
@@ -758,8 +760,14 @@ function Seek() {
 function SleepMenu() {
   const p = useStore(P.player);
   const on = p.sleepAt || p.sleepEnd;
-  return <label class={`sel ${on ? "on" : ""}`} title="Sleep timer"><Icon n="moon" /><select aria-label="Sleep timer" value={p.sleepEnd ? "end" : p.sleepAt ? "on" : ""} onChange={(e) => { const v = e.currentTarget.value; P.player.patch({ sleepEnd: v === "end", sleepAt: v && v !== "end" && v !== "on" ? Date.now() + Number(v) * 60000 : v === "on" ? p.sleepAt : null }); }}>
-    <option value="">Off</option>{p.sleepAt && <option value="on">{Math.max(1, Math.ceil((p.sleepAt - Date.now()) / 60000))} min</option>}{[5, 15, 30, 45, 60].map((m) => <option value={String(m)}>In {m} min</option>)}<option value="end">End of episode</option></select></label>;
+  const pick = (v: string) => {
+    if (v === "on") return;
+    if (v === "more") { if (p.sleepAt) P.player.patch({ sleepAt: extended(p.sleepAt, Date.now()) }); return; }
+    const end = v === "episode" || v === "chapter" ? v : false;
+    P.player.patch({ sleepEnd: end, sleepAt: v && !end ? Date.now() + Number(v) * 60000 : null });
+  };
+  return <label class={`sel ${on ? "on" : ""}`} title="Sleep timer"><Icon n="moon" /><select aria-label="Sleep timer" value={p.sleepEnd || (p.sleepAt ? "on" : "")} onChange={(e) => { const el = e.currentTarget; pick(el.value); if (el.value === "more") el.value = "on"; }}>
+    <option value="">Off</option>{p.sleepAt && <option value="on">{Math.max(1, Math.ceil((p.sleepAt - Date.now()) / 60000))} min</option>}{p.sleepAt && <option value="more">Add 5 min</option>}{[5, 15, 30, 45, 60].map((m) => <option value={String(m)}>In {m} min</option>)}<option value="episode">End of episode</option>{p.chapters.some((c) => !c.hidden) && <option value="chapter">End of chapter</option>}</select></label>;
 }
 function Controls() {
   const p = useStore(P.player), pr = useStore(prefs);
