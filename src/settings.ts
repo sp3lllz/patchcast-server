@@ -43,6 +43,9 @@ export const SETTINGS: Record<string, Check> = {
   voiceBoost: bool,
   // 26.12.2: shaking the phone adds 5 minutes to a sleep timer that is about to stop playback or just did (phone apps).
   shakeToExtendSleep: bool,
+  // 26.12.3 Library grid on the phone apps: columns (2-4 across) and compact mode (art only, no show text).
+  libraryColumns: int(2, 4),
+  libraryCompact: bool,
 };
 
 /** 0.13.0 playlists: one setting per playlist, `playlist.<id>`, so two devices editing different playlists never clash. */

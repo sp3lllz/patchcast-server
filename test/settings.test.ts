@@ -162,6 +162,14 @@ describe("settings sync (0.10.0)", () => {
     assert.equal((await a.push({ settings: [{ key: "shakeToExtendSleep", value: 1 }] })).status, 400);
   });
 
+  test("26.12.3: libraryColumns (2-4) and libraryCompact are validated user settings", async () => {
+    assert.equal((await a.push({ settings: [{ key: "libraryColumns", value: 3, changedAt: clock }, { key: "libraryCompact", value: true, changedAt: clock }] })).status, 200);
+    assert.deepEqual([(await values()).libraryColumns, (await values()).libraryCompact], [3, true]);
+    for (const bad of [{ key: "libraryColumns", value: 1 }, { key: "libraryColumns", value: 5 }, { key: "libraryColumns", value: 2.5 }, { key: "libraryColumns", value: "3" }, { key: "libraryCompact", value: "yes" }]) {
+      assert.equal((await a.push({ settings: [bad] })).status, 400, JSON.stringify(bad));
+    }
+  });
+
   test("0.13: playlists are one validated setting each; newest change per playlist wins; null deletes", async () => {
     const pl = { name: "Short unplayed", sort: "newest", autoQueue: true, rules: { unplayedOnly: true, downloadedOnly: false, podcasts: [FEED], maxMinutes: 30, maxAgeDays: 14, medium: "audio" } };
     assert.equal((await a.push({ settings: [{ key: "playlist.abc123", value: pl, changedAt: clock }, { key: "playlist.other", value: { name: "All" }, changedAt: clock }] })).status, 200);
