@@ -178,6 +178,13 @@ It usually carries the person's own token, so treat it like a password: clients 
 and never sends it to browsers (web API below shows `privateFeed: {host} | null` instead and leaves it out of `settings`).
 Since 0.13 `trimSilence` / `voiceBoost` (null = the user's default, or true/false) and `skipIntroSec` / `skipOutroSec` (null or 0 = off,
 else 1–600 s: skip the start of every episode that is started from the beginning, and count the last N seconds as finished).
+Since 26.12.3 (server; apps 26.12.7) `startFrom` (ms since 1970, null = every episode: episodes released before it are left out because
+the person subscribed at "the latest N" or "new episodes only"), `refreshHours` (null or 1–720: the show's own automatic refresh interval),
+`autoDownloadCount` (null or 1–50: how many new episodes are downloaded at a time; null = 3) and `titleInclude` / `titleExclude` (null or
+≤ 500 characters: words or phrases separated by commas; with include words a title needs one of them, an exclude word always hides; case,
+accents and spacing don't matter; text without any word is stored as null). Hidden episodes are never queued or downloaded automatically,
+the web API leaves them out of `/new` and marks them `filtered: true` on `/podcasts/:id`. A device's own bookkeeping (`trimmedBefore`) is
+never sent and not stored.
 null = follow the user's setting. Invalid values are dropped. Settings merge per key, so an older app that doesn't know a key never removes it.
 
 ### `GET /events` (server-sent events)

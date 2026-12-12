@@ -8,7 +8,7 @@ import { Auth, AuthError, RateLimiter, SESSION_MS, safeEqual, type Principal } f
 import { Events } from "./events.ts";
 import { Feeds } from "./feeds.ts";
 import { playlistsFrom, selectPlaylist } from "./playlists.ts";
-import { SyncStore, SyncError, cleanSettings, settingOut, stateOut, subOut, pickShuffle, MAX_BOOKMARK_NOTE, type EpisodeChange } from "./sync.ts";
+import { SyncStore, SyncError, cleanSettings, titleFilterHides, settingOut, stateOut, subOut, pickShuffle, MAX_BOOKMARK_NOTE, type EpisodeChange } from "./sync.ts";
 import { randomUUID } from "node:crypto";
 import { MAX_HITS, matches as searchMatches, notesSnippet, ordered as orderHits, term as searchTerm, transcriptHits, type Hit } from "./librarysearch.ts";
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
@@ -472,7 +472,8 @@ export async function buildApp(o: AppOptions) {
           funding: f.funding ? JSON.parse(f.funding) : [], guid: f.guid ?? null, medium: f.medium ?? null, locked: !!f.locked,
           youtubeChannel: showChannel(JSON.parse(f.settings).youtubeChannel, f.link),
           bootlegFeed: bootlegFeedOut(JSON.parse(f.settings)),
-          episodes: showEpisodes(u, f).map(ep),
+          // 26.12.7: marked when the show's title filter hides them (the page lists them on request, like the apps).
+          episodes: ((st) => showEpisodes(u, f).map((e) => ({ ...ep(e), filtered: titleFilterHides(e.title ?? "", st.titleInclude, st.titleExclude) })))(JSON.parse(f.settings ?? "{}")),
         };
       });
       // 0.11.4: people (podcast:person) across the user's own library. Derived from the feeds, nothing stored or synced.
@@ -548,10 +549,12 @@ export async function buildApp(o: AppOptions) {
       });
       a.get("/api/v1/new", async (req) => {
         const u = P(req).userId, days = Math.min(Math.max(Number((req.query as any).days) || 14, 1), 365);
+        // 26.12.7: episodes the show's title filter hides are left out, as in the apps' New episodes.
         return {
-          episodes: db.all(`${EP} JOIN subscriptions sub ON sub.user_id=? AND sub.feed_key=f.key AND sub.deleted=0
+          episodes: db.all(`${EP.replace(" FROM episodes", ", json_extract(sub.settings,'$.titleInclude') t_inc, json_extract(sub.settings,'$.titleExclude') t_exc FROM episodes")} JOIN subscriptions sub ON sub.user_id=? AND sub.feed_key=f.key AND sub.deleted=0
             WHERE e.pub_date>? AND COALESCE(s.played,0)=0 AND COALESCE(json_extract(sub.settings,'$.exclude'),0)=0
-            ORDER BY COALESCE(json_extract(sub.settings,'$.priority'),1000000), e.pub_date DESC LIMIT 300`, u, u, Date.now() - days * 86_400_000).map(ep),
+            ORDER BY COALESCE(json_extract(sub.settings,'$.priority'),1000000), e.pub_date DESC LIMIT 300`, u, u, Date.now() - days * 86_400_000)
+            .filter((e) => !titleFilterHides(e.title ?? "", e.t_inc, e.t_exc)).map(ep),
         };
       });
       a.get("/api/v1/queue", async (req) => {
