@@ -207,9 +207,12 @@ function PodcastPage({ id }: { id: number }) {
   const [limit, setLimit] = useState(60);
   const [sel, setSel] = useState<Set<number> | null>(null);
   const [more, setMore] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
   const last = useRef<number | null>(null);
   if (!p) return <Err m={error} />;
-  const eps = p.episodes!, list = eps.filter((e) => filter === "all" || (filter === "played") === e.played);
+  // 26.12.7: episodes the show's title filter hides are listed only on request (as in the apps).
+  const all = p.episodes!, hiddenCount = all.filter((e) => e.filtered).length;
+  const eps = showHidden ? all : all.filter((e) => !e.filtered), list = eps.filter((e) => filter === "all" || (filter === "played") === e.played);
   const h = header(predict(eps.filter((e) => e.pubDate).slice(0, 40).map((e) => [e.pubDate!, e.type])));
   const pick = (eid: number, shift: boolean) => {
     const s = new Set(sel);
@@ -233,7 +236,7 @@ function PodcastPage({ id }: { id: number }) {
           <label class="check"><input type="checkbox" checked={!!p.settings.exclude} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { exclude: e.currentTarget.checked }))} /> Exclude from New episodes</label>
           {(["skipIntroSec", "skipOutroSec"] as const).map((k) => <label class="check" key={k}>{k === "skipIntroSec" ? "Skip intro" : "Skip outro"} <select value={String((p.settings as any)[k] ?? 0)} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { [k]: Number(e.currentTarget.value) || null }))}>{[...new Set([0, 10, 15, 30, 45, 60, 90, 120, Number((p.settings as any)[k] ?? 0)])].sort((a, b) => a - b).map((s) => <option value={String(s)}>{s ? `${s} s` : "Off"}</option>)}</select></label>)}
           <label class="check">Speed <select value={String(p.settings.speed ?? 1)} onChange={(e) => attempt(() => api("PATCH", `/subscriptions/${id}`, { speed: Number(e.currentTarget.value) }))}>{[...new Set([0.8, 1, 1.1, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, p.settings.speed ?? 1])].sort().map((s) => <option value={String(s)}>{s}×</option>)}</select></label>
-        </div>{p.subscribed && <><YouTubeChannel p={p} /><PrivateFeed p={p} /><BootlegFeed p={p} /></>}</div></div>
+        </div>{p.subscribed && <><TitleFilterSetting p={p} /><YouTubeChannel p={p} /><PrivateFeed p={p} /><BootlegFeed p={p} /></>}</div></div>
       {p.error && <p class="err">Last refresh failed: {p.error}</p>}
       {p.description && <div class={`desc ${more ? "open" : ""}`} onClick={() => setMore(!more)}><Notes html={p.description} /></div>}
       <div class="tabs">
@@ -253,8 +256,24 @@ function PodcastPage({ id }: { id: number }) {
       {list.slice(0, limit).map((e) => <Row e={e} key={e.id} showPodcast={false} sel={sel?.has(e.id)} onSel={sel ? (s) => pick(e.id, s) : undefined} />)}
       {list.length > limit && <button class="btn wide" onClick={() => setLimit(limit + 200)}>Show more ({list.length - limit})</button>}
       {!list.length && <Empty>Nothing here.</Empty>}
+      {hiddenCount > 0 && <p class="sub">{hiddenCount} {hiddenCount === 1 ? "episode is" : "episodes are"} hidden by this podcast's title filter. <button class="btn" onClick={() => setShowHidden(!showHidden)}>{showHidden ? "Hide" : "Show"}</button></p>}
     </>
   );
+}
+
+/** 26.12.7: the show's title filter (words or phrases separated by commas), synced with the apps. */
+function TitleFilterSetting({ p }: { p: Podcast }) {
+  const st = p.settings as any;
+  const [inc, setInc] = useState<string>(st.titleInclude ?? "");
+  const [exc, setExc] = useState<string>(st.titleExclude ?? "");
+  const changed = inc.trim() !== (st.titleInclude ?? "") || exc.trim() !== (st.titleExclude ?? "");
+  const save = () => attempt(() => api("PATCH", `/subscriptions/${p.id}`, { titleInclude: inc.trim() || null, titleExclude: exc.trim() || null }), "Title filter saved");
+  return <div class="actions" role="group" aria-label="Title filter">
+    <label class="check">Only titles with <input type="text" maxLength={500} value={inc} placeholder="Words" onInput={(e) => setInc(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && save()} /></label>
+    <label class="check">Hide titles with <input type="text" maxLength={500} value={exc} placeholder="Words" onInput={(e) => setExc(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && save()} /></label>
+    {changed && <button class="btn tonal" onClick={save}>Save title filter</button>}
+    <span class="sub">Separate words with commas. Hidden episodes aren't added to New episodes.</span>
+  </div>;
 }
 
 /** Finds playable timestamps the way the app does: not ratios, dates, clock times or anything past the end. */

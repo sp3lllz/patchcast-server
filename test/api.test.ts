@@ -206,6 +206,19 @@ describe("library with a real HTTP feed host", () => {
     assert.equal((await b.req("GET", "/api/v1/new")).json.episodes.length, 2);
   });
 
+  test("26.12.7: the show's title filter hides episodes from New and marks them on the show page (titles e1, e2)", async () => {
+    const s = await sub();
+    const r = await b.req("PATCH", `/api/v1/subscriptions/${s.json.id}`, { titleExclude: " E2 " });
+    assert.equal(r.json.settings.titleExclude, "E2");
+    assert.deepEqual((await b.req("GET", "/api/v1/new")).json.episodes.map((e: any) => e.guid), ["e1"]);
+    const eps = (await b.req("GET", `/api/v1/podcasts/${s.json.id}`)).json.episodes;
+    assert.deepEqual(eps.map((e: any) => [e.guid, e.filtered]).sort(), [["e1", false], ["e2", true]], "still listed, marked");
+    await b.req("PATCH", `/api/v1/subscriptions/${s.json.id}`, { titleExclude: null, titleInclude: "nothing like it" });
+    assert.equal((await b.req("GET", "/api/v1/new")).json.episodes.length, 0, "include words: one must be in the title");
+    await b.req("PATCH", `/api/v1/subscriptions/${s.json.id}`, { titleInclude: null });
+    assert.equal((await b.req("GET", "/api/v1/new")).json.episodes.length, 2);
+  });
+
   test("audio range proxy streams ranges, refuses non-audio and other users", async () => {
     const s = await sub();
     const eps = (await b.req("GET", `/api/v1/podcasts/${s.json.id}`)).json.episodes;

@@ -541,7 +541,33 @@ export function cleanSettings(s: Record<string, unknown>): Record<string, unknow
   // 0.13.0: Smart Speed / Voice Boost overrides (null = the user's default) and skip intro / outro in seconds (null or 0 = off).
   for (const k of ["trimSilence", "voiceBoost"]) if (s[k] === null || typeof s[k] === "boolean") out[k] = s[k];
   for (const k of ["skipIntroSec", "skipOutroSec"]) if (s[k] === null || (typeof s[k] === "number" && Number.isInteger(s[k]) && (s[k] as number) >= 0 && (s[k] as number) <= 600)) out[k] = s[k];
+  // 26.12.7 (0.13.3): where the show's list starts (ms; the year 9999 at most), its own refresh interval in hours, how many new episodes
+  // to download, and the title filter words (same rules as the apps: trimmed, ≤ 500 characters, no words = none).
+  const whole = (v: unknown, lo: number, hi: number) => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
+  if (s.startFrom === null || whole(s.startFrom, 1, 253_402_300_799_999)) out.startFrom = s.startFrom;
+  if (s.refreshHours === null || whole(s.refreshHours, 1, 720)) out.refreshHours = s.refreshHours;
+  if (s.autoDownloadCount === null || whole(s.autoDownloadCount, 1, 50)) out.autoDownloadCount = s.autoDownloadCount;
+  for (const k of ["titleInclude", "titleExclude"]) {
+    const v = s[k];
+    if (v === null) out[k] = null;
+    else if (typeof v === "string" && v.length <= TITLE_FILTER_MAX) out[k] = titleFilterTerms(v).length ? v.trim() : null;
+  }
   return out;
+}
+
+/** 26.12.7: the title filter's words, folded like the apps do (case, accents and spacing don't matter). */
+export const TITLE_FILTER_MAX = 500;
+const foldTitle = (s: string) => s.normalize("NFD").replace(/\p{Mn}+/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
+export function titleFilterTerms(s: string | null | undefined): string[] {
+  return (s ?? "").split(/[,\n\r]/).map(foldTitle).filter((t) => t.length > 0);
+}
+/** True when the show's title filter hides an episode with this title (an exclude word wins; with include words one must be present). */
+export function titleFilterHides(title: string, include: string | null | undefined, exclude: string | null | undefined): boolean {
+  const inc = titleFilterTerms(include), exc = titleFilterTerms(exclude);
+  if (!inc.length && !exc.length) return false;
+  const t = foldTitle(title);
+  if (exc.some((w) => t.includes(w))) return true;
+  return inc.length > 0 && !inc.some((w) => t.includes(w));
 }
 
 /** Pure three-way list merge (base → theirs applied onto mine). */

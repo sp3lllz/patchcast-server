@@ -133,6 +133,36 @@ describe("settings sync (0.10.0)", () => {
     assert.deepEqual([s.autoDownload, s.retentionMode, s.retentionKeep, s.newTimeoutDays, s.speed], [false, "KEEP_LATEST", 5, null, 1.5]);
   });
 
+  test("26.12.7 (0.13.3): start point, refresh interval, download count and title filter per podcast sync; bad values are dropped; older keys untouched", async () => {
+    const day = 86_400_000, start = 1_800_000_000_000;
+    await a.push({ subscriptions: [{ feedUrl: FEED, title: "X", settings: { speed: 1.5, startFrom: start, refreshHours: 24, autoDownloadCount: 5, titleInclude: "interview", titleExclude: "rerun, best of" }, settingsChangedAt: clock }] });
+    clock += 1000;
+    // An older app pushes only the keys it knows: the new ones stay.
+    await b.push({ subscriptions: [{ feedUrl: FEED, settings: { speed: 1.2 }, settingsChangedAt: clock }] });
+    let s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual([s.speed, s.startFrom, s.refreshHours, s.autoDownloadCount, s.titleInclude, s.titleExclude], [1.2, start, 24, 5, "interview", "rerun, best of"]);
+    clock += 1000;
+    // Nonsense is dropped (the stored value stays), as in the apps.
+    await a.push({ subscriptions: [{ feedUrl: FEED, settings: { startFrom: -day, refreshHours: 0, autoDownloadCount: 2.5, titleInclude: 7, titleExclude: "x".repeat(501) }, settingsChangedAt: clock }] });
+    s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual([s.startFrom, s.refreshHours, s.autoDownloadCount, s.titleInclude, s.titleExclude], [start, 24, 5, "interview", "rerun, best of"]);
+    clock += 1000;
+    for (const bad of [{ refreshHours: 721 }, { autoDownloadCount: 51 }, { startFrom: 253_402_300_800_000 }, { startFrom: true }]) {
+      await a.push({ subscriptions: [{ feedUrl: FEED, settings: bad, settingsChangedAt: clock }] });
+      clock += 1000;
+    }
+    s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual([s.startFrom, s.refreshHours, s.autoDownloadCount], [start, 24, 5]);
+    // null clears each of them.
+    await a.push({ subscriptions: [{ feedUrl: FEED, settings: { startFrom: null, refreshHours: null, autoDownloadCount: null, titleInclude: null, titleExclude: null }, settingsChangedAt: clock }] });
+    s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual([s.startFrom, s.refreshHours, s.autoDownloadCount, s.titleInclude, s.titleExclude], [null, null, null, null, null]);
+    // trimmedBefore is the device's own bookkeeping: an app never sends it, and the server doesn't keep it.
+    clock += 1000;
+    await a.push({ subscriptions: [{ feedUrl: FEED, settings: { trimmedBefore: start }, settingsChangedAt: clock }] });
+    assert.equal((await b.pull()).json.subscriptions[0].settings.trimmedBefore, undefined);
+  });
+
   test("0.13: Smart Speed / Voice Boost and skip intro/outro per podcast sync; bad values are dropped; older keys untouched", async () => {
     await a.push({ subscriptions: [{ feedUrl: FEED, title: "X", settings: { speed: 1.5, trimSilence: true, voiceBoost: false, skipIntroSec: 45, skipOutroSec: 30 }, settingsChangedAt: clock }] });
     clock += 1000;
