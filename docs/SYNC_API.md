@@ -185,6 +185,9 @@ the person subscribed at "the latest N" or "new episodes only"), `refreshHours` 
 accents and spacing don't matter; text without any word is stored as null). Hidden episodes are never queued or downloaded automatically,
 the web API leaves them out of `/new` and marks them `filtered: true` on `/podcasts/:id`. A device's own bookkeeping (`trimmedBefore`) is
 never sent and not stored.
+Since 26.12.4 (server; apps later) `autoQueueDays`: null or a list of 1–6 weekday numbers (1 = Monday ... 7 = Sunday, judged in the device's own
+time zone): only episodes released on those days are queued automatically (e.g. a daily show where only Tuesday, Friday and Sunday matter).
+Null, or all seven days, means every day. The list is stored sorted without duplicates; anything else is dropped. Old apps ignore it and never remove it.
 null = follow the user's setting. Invalid values are dropped. Settings merge per key, so an older app that doesn't know a key never removes it.
 
 ### `GET /events` (server-sent events)
