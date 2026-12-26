@@ -12,6 +12,8 @@ export interface Prefs {
   trimSilence: boolean; voiceBoost: boolean;
   /** 26.12.2: for the phone apps. */
   shakeToExtendSleep: boolean;
+  /** 26.12.4: the server adds new episodes to Up Next (and expires old ones) while no app is open. */
+  serverAutoQueue: boolean;
 }
 export const DEFAULTS: Prefs = {
   defaultSpeed: 1, skipBackSec: 10, skipForwardSec: 30,
@@ -19,7 +21,7 @@ export const DEFAULTS: Prefs = {
   autoDownloadEnabled: true, retentionMode: "KEEP_LATEST", retentionKeep: 3,
   themeMode: "SYSTEM", dynamicColor: true,
   shuffleWhenQueueEnds: false, downloadWhileStreaming: true,
-  trimSilence: false, voiceBoost: false, shakeToExtendSleep: true,
+  trimSilence: false, voiceBoost: false, shakeToExtendSleep: true, serverAutoQueue: true,
 };
 
 const cached = (() => { try { return JSON.parse(localStorage.getItem("prefs") ?? "{}"); } catch { return {}; } })();

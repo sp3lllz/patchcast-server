@@ -671,7 +671,7 @@ function PrefSelect<K extends keyof Prefs>({ k, label, options, unit = "" }: { k
   return <label class="check">{label} <select value={String(v)} onChange={(e) => { const o = list.find(([x]) => String(x) === e.currentTarget.value); if (o) void setPref(k, o[0]); }}>
     {list.map(([x, t]) => <option value={String(x)}>{t}</option>)}</select></label>;
 }
-function PrefToggle({ k, label }: { k: "autoQueueEnabled" | "autoDownloadEnabled" | "shuffleWhenQueueEnds" | "downloadWhileStreaming" | "trimSilence" | "voiceBoost" | "shakeToExtendSleep"; label: string }) {
+function PrefToggle({ k, label }: { k: "autoQueueEnabled" | "autoDownloadEnabled" | "shuffleWhenQueueEnds" | "downloadWhileStreaming" | "trimSilence" | "voiceBoost" | "shakeToExtendSleep" | "serverAutoQueue"; label: string }) {
   const v = useStore(prefs)[k];
   return <label class="check"><input type="checkbox" checked={v} onChange={(e) => void setPref(k, e.currentTarget.checked)} /> {label}</label>;
 }
@@ -701,6 +701,7 @@ function Settings() {
         <p class="sub">Plays random episodes from the podcasts you follow, favouring ones you haven't listened to in the last 30 days.</p></section>
       <section class="panel"><h2>New episodes</h2><div class="actions">
         <PrefToggle k="autoQueueEnabled" label="Add new episodes to Up Next" />
+        <PrefToggle k="serverAutoQueue" label="Let the server add them (and remove old ones) while your devices are closed" />
         <PrefSelect k="autoQueuePosition" label="Add them at the" options={[["FRONT", "front"], ["BACK", "back"]]} />
         <PrefSelect k="newEpisodeTimeoutDays" label="Remove unplayed new episodes after" unit=" days" options={[[1, "1 day"], [3, "3 days"], [7, "7 days"], [14, "14 days"], [30, "30 days"], [0, "never"]]} /></div></section>
       <section class="panel"><h2>Downloads in the apps</h2><p class="sub">The browser streams; these rules tell each phone, tablet and Mac what to download for itself.</p><div class="actions">

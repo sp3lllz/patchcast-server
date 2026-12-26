@@ -43,6 +43,8 @@ export const SETTINGS: Record<string, Check> = {
   voiceBoost: bool,
   // 26.12.2: shaking the phone adds 5 minutes to a sleep timer that is about to stop playback or just did (phone apps).
   shakeToExtendSleep: bool,
+  // 26.12.4: the server adds new episodes to Up Next (and expires old ones) while no app is open. On unless set to false.
+  serverAutoQueue: bool,
 };
 
 /** 0.13.0 playlists: one setting per playlist, `playlist.<id>`, so two devices editing different playlists never clash. */

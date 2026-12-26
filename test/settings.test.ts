@@ -133,6 +133,32 @@ describe("settings sync (0.10.0)", () => {
     assert.deepEqual([s.autoDownload, s.retentionMode, s.retentionKeep, s.newTimeoutDays, s.speed], [false, "KEEP_LATEST", 5, null, 1.5]);
   });
 
+  test("auto-queue weekdays per podcast sync (1 = Monday ... 7 = Sunday); bad values are dropped; every day = null; older keys untouched", async () => {
+    await a.push({ subscriptions: [{ feedUrl: FEED, title: "X", settings: { speed: 1.5, autoQueueDays: [5, 2, 7, 5] }, settingsChangedAt: clock }] });
+    clock += 1000;
+    // An older app pushes only the keys it knows: the days stay.
+    await b.push({ subscriptions: [{ feedUrl: FEED, settings: { speed: 1.2 }, settingsChangedAt: clock }] });
+    let s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual([s.speed, s.autoQueueDays], [1.2, [2, 5, 7]], "sorted, no duplicates, old apps leave it alone");
+    clock += 1000;
+    for (const bad of [[], [0], [8], [1.5], ["fri"], "5", [1, 2, 3, 4, 5, 6, 7, 1, 2], { 0: 5 }, [null]]) {
+      await a.push({ subscriptions: [{ feedUrl: FEED, settings: { autoQueueDays: bad }, settingsChangedAt: clock }] });
+      clock += 1000;
+    }
+    s = (await b.pull()).json.subscriptions[0].settings;
+    assert.deepEqual(s.autoQueueDays, [2, 5, 7], "nonsense is dropped, the stored days stay");
+    // Picking all seven days is the same as no filter.
+    await a.push({ subscriptions: [{ feedUrl: FEED, settings: { autoQueueDays: [1, 2, 3, 4, 5, 6, 7] }, settingsChangedAt: clock }] });
+    clock += 1000;
+    s = (await b.pull()).json.subscriptions[0].settings;
+    assert.equal(s.autoQueueDays, null);
+    await a.push({ subscriptions: [{ feedUrl: FEED, settings: { autoQueueDays: [6] }, settingsChangedAt: clock }] });
+    clock += 1000;
+    await a.push({ subscriptions: [{ feedUrl: FEED, settings: { autoQueueDays: null }, settingsChangedAt: clock }] });
+    s = (await b.pull()).json.subscriptions[0].settings;
+    assert.equal(s.autoQueueDays, null);
+  });
+
   test("26.12.7 (0.13.3): start point, refresh interval, download count and title filter per podcast sync; bad values are dropped; older keys untouched", async () => {
     const day = 86_400_000, start = 1_800_000_000_000;
     await a.push({ subscriptions: [{ feedUrl: FEED, title: "X", settings: { speed: 1.5, startFrom: start, refreshHours: 24, autoDownloadCount: 5, titleInclude: "interview", titleExclude: "rerun, best of" }, settingsChangedAt: clock }] });

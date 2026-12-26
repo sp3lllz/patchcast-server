@@ -185,6 +185,15 @@ the person subscribed at "the latest N" or "new episodes only"), `refreshHours` 
 accents and spacing don't matter; text without any word is stored as null). Hidden episodes are never queued or downloaded automatically,
 the web API leaves them out of `/new` and marks them `filtered: true` on `/podcasts/:id`. A device's own bookkeeping (`trimmedBefore`) is
 never sent and not stored.
+Since 26.12.4 the server itself adds new episodes to Up Next when a feed refresh finds them (and removes unplayed automatic ones after the
+new-episode timeout), so a device that hasn't been opened for a while still has a sensible queue. It is on by default; the synced setting
+`serverAutoQueue` (boolean, default true) switches it off for one person, `SERVER_AUTO_QUEUE=false` for the whole server. It follows the
+apps' rules (global and per-show auto-queue, front or back, title filter, `startFrom`, priority, new-episode timeout) and never queues a feed's
+first fetch, episodes older than 14 days, more than 10 new at once, anything ever queued or removed before, or played; shows with a private or
+bootleg feed or an `autoQueueDays` filter are left to the apps. Items it adds are normal queue items with `auto: true`. Downloads stay on the devices.
+Since 26.12.4 (server; apps later) `autoQueueDays`: null or a list of 1–6 weekday numbers (1 = Monday ... 7 = Sunday, judged in the device's own
+time zone): only episodes released on those days are queued automatically (e.g. a daily show where only Tuesday, Friday and Sunday matter).
+Null, or all seven days, means every day. The list is stored sorted without duplicates; anything else is dropped. Old apps ignore it and never remove it.
 null = follow the user's setting. Invalid values are dropped. Settings merge per key, so an older app that doesn't know a key never removes it.
 
 ### `GET /events` (server-sent events)
@@ -203,7 +212,7 @@ already fetched; case and accents ignored, at least 2 characters, at most 3 line
 transcript line. Same rules as the apps (`src/librarysearch.ts`) ·
 `GET /shuffle?exclude=<episodeId>` (0.10+) → `{episode}` a weighted random episode of a subscribed podcast ·
 `GET /history?limit=50` (0.10+) → `{episodes}` most recently played first, queued ones left out ·
-`GET /episodes/:id/transcript` (0.11+) → `{timed, lines:[{startMs,endMs,speaker,text}], source:"vtt"|"srt"|"json"|"html"|"text", language}` from the feed's `podcast:transcript` (best link: VTT, SRT, JSON, HTML, text; fetched once, then cached); `404 no_transcript` when the episode has none or it can't be read. Episodes carry `hasTranscript` ·
+`GET /episodes/:id/transcript` (0.11+) → `{timed, lines:[{startMs,endMs,speaker,text}], source:"vtt"|"srt"|"json"|"html"|"text", language}` from the feed's `podcast:transcript` (best link: VTT, SRT, JSON, HTML, text; fetched once, then cached); `404 no_transcript` when the episode has none or it can't be read. Episodes carry `hasTranscript` · Since 26.12.4 an episode without a publisher transcript may answer with `source:"auto"`: one made by the person's own agent over MCP (docs/MCP.md); likewise `/episodes/:id/chapters` answers `source:"auto"` with chapters marked `auto:true` (and `ad:true` for advertisements) when the publisher has none, and `/episodes/:id` reports `hasTranscript:true`. Clients that ignore the extra fields are unaffected.
 `podcast:person` (0.11+): `GET /podcasts/:id` and `GET /episodes/:id` carry `persons:[{name,role,group,img,href,imgUrl}]` (role/group lower case, default `host`/`cast`; `img` through the art proxy, `imgUrl` (0.11.4+) the feed's own picture address; an episode without its own people gets the show's) ·
 People (0.11.4+, derived from the feeds of the user's own library; nothing stored or synced, no outside lookup):
 `GET /people` → `{people:[{name,role,img,imgUrl,href,shows}]}` one entry per person (same page, else same name + picture; name-only entries kept apart), most shows first ·
