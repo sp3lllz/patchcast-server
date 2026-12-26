@@ -10,9 +10,11 @@ import { Feeds } from "./feeds.ts";
 import { playlistsFrom, selectPlaylist } from "./playlists.ts";
 import { SyncStore, SyncError, cleanSettings, titleFilterHides, settingOut, stateOut, subOut, pickShuffle, MAX_BOOKMARK_NOTE, type EpisodeChange } from "./sync.ts";
 import { randomUUID } from "node:crypto";
+import { AutoContent } from "./autocontent.ts";
+import { createMcp } from "./mcp.ts";
 import { MAX_HITS, matches as searchMatches, notesSnippet, ordered as orderHits, term as searchTerm, transcriptHits, type Hit } from "./librarysearch.ts";
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
-import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate } from "./feed.ts";
+import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate, type Chapter } from "./feed.ts";
 import { declaredVideo, resolveYouTube, showChannel, videoId } from "./youtube.ts";
 import { bootlegFeedOut, cleanPrivateFeed, dropOrphanPrivateFeeds, mergeSources, privateFeedOut, privateKey, settingsForBrowser, type KnownEp } from "./privatefeed.ts";
 import { adoptIdentities, layerBootleg } from "./bootleg.ts";
@@ -58,6 +60,7 @@ export async function buildApp(o: AppOptions) {
     },
   });
   const feeds = new Feeds(db, config.dataDir, app.log as any, config.ssrfAllowHosts);
+  const autoContent = new AutoContent(db, o.now); // 26.12.4: transcripts and chapters made by the person's own agent (mcp.ts)
   feeds.onFeedChanged = (feedId, key) => {
     for (const s of db.all("SELECT user_id FROM subscriptions WHERE feed_key=? AND deleted=0", key)) events.send(s.user_id, "feed", { feedId });
     if (key.startsWith("private:")) // 0.11.1 F3: the people whose show this private feed belongs to
@@ -503,7 +506,7 @@ export async function buildApp(o: AppOptions) {
         const d = db.get("SELECT description FROM episodes WHERE id=?", e.id)!;
         const st = sync.state(u, e.feed_key, e.guid);
         const alts: Alternate[] = e.alternates ? JSON.parse(e.alternates) : [];
-        return { ...ep(e), notes: notes(d.description), persons: personsOut(e.persons ?? e.feed_persons), alternates: alts, video: pickVideo(alts), lastDevice: st?.position_device ? { id: st.position_device, name: st.dname } : null };
+        return { ...ep(e), ...(autoContent.hasTranscript(u, e.id, e.audio_url) ? { hasTranscript: true } : {}), notes: notes(d.description), persons: personsOut(e.persons ?? e.feed_persons), alternates: alts, video: pickVideo(alts), lastDevice: st?.position_device ? { id: st.position_device, name: st.dname } : null };
       });
       // 0.11.0 F1: "Watch on YouTube". Separate from GET /episodes/:id because it may fetch the channel's RSS (≤ 10 s, cached).
       const youtubeOf = async (u: number, e: Row) => {
@@ -536,14 +539,21 @@ export async function buildApp(o: AppOptions) {
       });
       a.get("/api/v1/episodes/:id/chapters", async (req) => {
         const e = episodeOf(P(req).userId, num((req.params as any).id));
-        const list = await feeds.chapters(e.id);
+        let list: Chapter[] = await feeds.chapters(e.id);
         const fresh = db.get("SELECT image, embedded_art, chapters_source FROM episodes WHERE id=?", e.id)!;
-        return { source: fresh.chapters_source ?? "none", chapters: list.map((c) => ({ ...c, image: artUrl(c.image), url: httpUrl(c.url) })), image: artUrl(fresh.image ?? fresh.embedded_art ?? e.feed_image) };
+        // 26.12.4: the publisher's chapters win; with none, the ones the person's own agent made (marked "auto").
+        const generated = list.length ? null : autoContent.get(P(req).userId, e.id, e.audio_url)?.chapters ?? null;
+        if (generated?.length) list = generated;
+        return { source: generated?.length ? "auto" : fresh.chapters_source ?? "none", chapters: list.map((c) => ({ ...c, image: artUrl(c.image), url: httpUrl(c.url) })), image: artUrl(fresh.image ?? fresh.embedded_art ?? e.feed_image) };
       });
       // 0.11.0: Podcasting 2.0 transcript, parsed into lines (timed for VTT/SRT/JSON). 404 when the episode has none.
       a.get("/api/v1/episodes/:id/transcript", async (req) => {
         const e = episodeOf(P(req).userId, num((req.params as any).id));
-        const t = e.transcripts ? await feeds.transcript(e.id) : null;
+        let t = e.transcripts ? await feeds.transcript(e.id) : null;
+        if (!t) { // 26.12.4: with no publisher transcript, the one the person's own agent made
+          const g = autoContent.get(P(req).userId, e.id, e.audio_url)?.transcript;
+          if (g) return { ...g, source: "auto", language: null };
+        }
         if (!t) throw new AuthError(404, "no_transcript", e.transcripts ? "The transcript couldn't be loaded" : "This episode has no transcript");
         return t;
       });
@@ -911,6 +921,19 @@ export async function buildApp(o: AppOptions) {
         return sendFile(reply, feeds.chapterFile(name));
       });
 
+      // 26.12.4: MCP (docs/MCP.md). Off unless MCP_ENABLED; device tokens only; JSON replies, no sessions, no server-initiated stream.
+      if (config.mcpEnabled) {
+        const mcp = createMcp({ version: config.version, db, auto: autoContent, feeds, queue: (u) => sync.queue(u), episodeOf,
+          audioUrl: (id) => `${config.publicUrl ?? ""}${base}${audioProxy(id).slice(base.length)}`, now: o.now });
+        a.post("/mcp", { bodyLimit: 10 * 1024 * 1024 }, async (req, reply) => {
+          const p = P(req);
+          if (p.via !== "token") throw new AuthError(403, "forbidden", "MCP needs a device token, not a browser session");
+          if (req.headers.origin) sameOrigin(req); // DNS-rebinding guard from the MCP transport spec
+          const out = await mcp(p.userId, req.body);
+          return out === null ? reply.code(202).send() : out;
+        });
+        a.get("/mcp", async (_req, reply) => reply.code(405).header("allow", "POST").send({ error: "method_not_allowed", message: "POST JSON-RPC messages to this address" }));
+      }
       /** Range-proxy fallback: streams bytes straight through, never stored. Only for episodes the user can see. */
       a.get("/api/v1/audio/:id", async (req, reply) => {
         const p = P(req), e = episodeOf(p.userId, num((req.params as any).id));

@@ -45,6 +45,7 @@ Environment variables only; see `.env.example`.
 | `FEED_REFRESH_MINUTES` | `60` | 5–1440 |
 | `LOG_LEVEL` | `info` | `trace` … `fatal`, `silent` |
 | `TZ` | UTC | Server time zone. Dates in the web client use the browser's |
+| `MCP_ENABLED` | `false` | `true` turns on the MCP endpoint (`POST /mcp`, device tokens only) so your own AI agent can make transcripts and chapters for episodes that have none. See [docs/MCP.md](docs/MCP.md) |
 | `SSRF_ALLOW_HOSTS` | empty | `host[:port],…` on your LAN that may be fetched despite the private-address block |
 
 The OIDC variables are in the next section; `OIDC_ISSUER` and `OIDC_CLIENT_ID` are required. `ADMIN_USER`, `ADMIN_PASSWORD`,

@@ -27,6 +27,8 @@ export interface Config {
   logLevel: string;
   /** host or host:port entries exempt from the private-address block (LAN feeds; empty by default). */
   ssrfAllowHosts: Set<string>;
+  /** 26.12.4: the MCP endpoint (POST /mcp) for the person's own AI agent; off unless MCP_ENABLED is set. */
+  mcpEnabled: boolean;
   /** Signing in is only possible through this provider (0.8: there are no passwords). */
   oidc: OidcConfig;
   /** Variables from 0.7 that are set but no longer do anything (reported at start). */
@@ -129,6 +131,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     feedRefreshMinutes: int("FEED_REFRESH_MINUTES", 60, 5, 1440),
     logLevel: env.LOG_LEVEL || "info",
     ssrfAllowHosts: new Set((env.SSRF_ALLOW_HOSTS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)),
+    mcpEnabled: bool(env.MCP_ENABLED),
     oidc,
     ignored: REMOVED_ENV.filter((k) => (env[k] ?? "").trim() !== ""),
     version: VERSION,
