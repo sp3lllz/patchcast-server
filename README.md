@@ -45,6 +45,7 @@ Environment variables only; see `.env.example`.
 | `FEED_REFRESH_MINUTES` | `60` | 5–1440 |
 | `LOG_LEVEL` | `info` | `trace` … `fatal`, `silent` |
 | `TZ` | UTC | Server time zone. Dates in the web client use the browser's |
+| `SERVER_AUTO_QUEUE` | `true` | The server adds new episodes to people's Up Next itself (and removes unplayed automatic ones after the new-episode timeout) so devices that haven't been opened lately still have a sensible queue. `false` turns it off for everybody; each person can also switch it off in Settings. See [docs/SYNC_API.md](docs/SYNC_API.md) |
 | `MCP_ENABLED` | `false` | `true` turns on the MCP endpoint (`POST /mcp`, device tokens only) so your own AI agent can make transcripts and chapters for episodes that have none. See [docs/MCP.md](docs/MCP.md) |
 | `SSRF_ALLOW_HOSTS` | empty | `host[:port],…` on your LAN that may be fetched despite the private-address block |
 

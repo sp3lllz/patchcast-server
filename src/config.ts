@@ -29,6 +29,8 @@ export interface Config {
   ssrfAllowHosts: Set<string>;
   /** 26.12.4: the MCP endpoint (POST /mcp) for the person's own AI agent; off unless MCP_ENABLED is set. */
   mcpEnabled: boolean;
+  /** 26.12.4: the server adds new episodes to people's Up Next itself (each person can switch it off). SERVER_AUTO_QUEUE=false turns it off for everybody. */
+  serverAutoQueue: boolean;
   /** Signing in is only possible through this provider (0.8: there are no passwords). */
   oidc: OidcConfig;
   /** Variables from 0.7 that are set but no longer do anything (reported at start). */
@@ -36,7 +38,7 @@ export interface Config {
   version: string;
 }
 
-export const VERSION = "26.12.3";
+export const VERSION = "26.12.4";
 /** Password-era settings that 0.8 ignores. */
 export const REMOVED_ENV = ["ADMIN_USER", "ADMIN_PASSWORD", "ALLOW_REGISTRATION", "OIDC_PASSWORD_LOGIN"];
 
@@ -132,6 +134,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: env.LOG_LEVEL || "info",
     ssrfAllowHosts: new Set((env.SSRF_ALLOW_HOSTS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)),
     mcpEnabled: bool(env.MCP_ENABLED),
+    serverAutoQueue: !/^(0|false|no|off)$/i.test((env.SERVER_AUTO_QUEUE ?? "").trim()),
     oidc,
     ignored: REMOVED_ENV.filter((k) => (env[k] ?? "").trim() !== ""),
     version: VERSION,

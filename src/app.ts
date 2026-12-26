@@ -12,6 +12,7 @@ import { SyncStore, SyncError, cleanSettings, titleFilterHides, settingOut, stat
 import { randomUUID } from "node:crypto";
 import { AutoContent } from "./autocontent.ts";
 import { createMcp } from "./mcp.ts";
+import { ServerQueue } from "./serverqueue.ts";
 import { MAX_HITS, matches as searchMatches, notesSnippet, ordered as orderHits, term as searchTerm, transcriptHits, type Hit } from "./librarysearch.ts";
 import { FetchError, Semaphore, safeFetch, safeOpen, USER_AGENT } from "./net.ts";
 import { FeedParseError, httpUrl, pickVideo, stripTags, type Alternate, type Chapter } from "./feed.ts";
@@ -60,6 +61,8 @@ export async function buildApp(o: AppOptions) {
     },
   });
   const feeds = new Feeds(db, config.dataDir, app.log as any, config.ssrfAllowHosts);
+  const serverQueue = new ServerQueue(db, sync, config.serverAutoQueue, o.now); // 26.12.4: new episodes into Up Next while no app is open
+  feeds.onNewEpisodes = (_id, key, newIds) => { const n = serverQueue.onNewEpisodes(key, newIds); if (n) app.log.info({ feed: key, queued: n }, "server added new episodes to Up Next"); };
   const autoContent = new AutoContent(db, o.now); // 26.12.4: transcripts and chapters made by the person's own agent (mcp.ts)
   feeds.onFeedChanged = (feedId, key) => {
     for (const s of db.all("SELECT user_id FROM subscriptions WHERE feed_key=? AND deleted=0", key)) events.send(s.user_id, "feed", { feedId });
@@ -1000,9 +1003,12 @@ export async function buildApp(o: AppOptions) {
   // Feature 7: check every minute for nearly finished episodes nobody resumed.
   const autoFinish = setInterval(() => { try { const n = sync.autoFinish(); if (n) app.log.info({ n }, "marked nearly finished, abandoned episodes as played"); } catch (e: any) { app.log.error({ err: String(e?.message) }, "auto-finish failed"); } }, 60_000);
   autoFinish.unref();
-  app.addHook("onClose", async () => { clearInterval(autoFinish); db.close(); });
+  // 26.12.4: unplayed automatic items past the new-episode timeout leave Up Next (hourly; the apps do the same when open).
+  const expiry = setInterval(() => { try { const n = serverQueue.expireAll(); if (n) app.log.info({ n }, "server removed expired new episodes from Up Next"); } catch (e: any) { app.log.error({ err: String(e?.message) }, "expiry failed"); } }, 3_600_000);
+  expiry.unref();
+  app.addHook("onClose", async () => { clearInterval(autoFinish); clearInterval(expiry); db.close(); });
 
-  return { app, db, auth, sync, feeds, events };
+  return { app, db, auth, sync, feeds, events, serverQueue };
 }
 
 function once(fn: () => void) { let done = false; return () => { if (!done) { done = true; fn(); } }; }

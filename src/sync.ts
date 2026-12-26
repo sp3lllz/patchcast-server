@@ -424,7 +424,20 @@ export class SyncStore {
     return !!this.db.get("SELECT 1 FROM episode_state WHERE user_id=? AND feed_key=? AND guid=? AND played=1", userId, i.feed_key, i.guid);
   }
 
-  private writeQueue(userId: number, deviceId: string, now: number, next: Row[], cur: Row[]): boolean {
+  /**
+   * 26.12.4: the server itself changes a person's queue (new episodes found by a refresh, expiry). `build` gets the live rows and returns
+   * the whole next queue, or null for no change. Written with no device, so every device pulls it.
+   */
+  changeQueue(userId: number, build: (cur: Row[]) => Row[] | null): boolean {
+    const changed = this.db.tx(() => {
+      const cur = this.queue(userId), next = build(cur);
+      return next ? this.writeQueue(userId, null, this.now(), next, cur) : false;
+    });
+    if (changed) this.onChange(userId, this.rev(userId), null);
+    return changed;
+  }
+
+  private writeQueue(userId: number, deviceId: string | null, now: number, next: Row[], cur: Row[]): boolean {
     const id = (r: Row) => `${r.feed_key}\n${r.guid}`;
     const old = new Map(cur.map((c) => [id(c), c]));
     const keep = new Set(next.map(id));

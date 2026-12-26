@@ -31,6 +31,8 @@ export class Feeds {
   close() { this.closed = true; }
   /** Called with the feed keys that gained or changed episodes. */
   onFeedChanged: (feedId: number, key: string) => void = () => {};
+  /** 26.12.4: episodes this refresh found that weren't stored before (not on a feed's first fetch, whose back catalogue isn't new). */
+  onNewEpisodes: (feedId: number, key: string, episodeIds: number[]) => void = () => {};
 
   constructor(db: Db, dataDir: string, log: Log, allow: Set<string>) {
     this.db = db; this.log = log; this.allow = allow;
@@ -72,10 +74,13 @@ export class Feeds {
     return { notModified: false as const, feed, etag: r.headers.etag ?? null, lastModified: r.headers["last-modified"] ?? null };
   }
 
-  store(feedId: number, f: ParsedFeed, etag: string | null, lastModified: string | null): { inserted: number; changed: number } {
+  store(feedId: number, f: ParsedFeed, etag: string | null, lastModified: string | null): { inserted: number; changed: number; newIds: number[]; first: boolean } {
     const now = Date.now();
     let inserted = 0, changed = 0;
+    const newIds: number[] = [];
+    let first = false;
     this.db.tx(() => {
+      first = this.db.get("SELECT fetched_at FROM feeds WHERE id=?", feedId)?.fetched_at == null;
       this.db.run(`UPDATE feeds SET title=?, author=COALESCE(?,author), description=COALESCE(?,description), image=COALESCE(?,image), link=COALESCE(?,link),
         etag=?, last_modified=?, fetched_at=?, error=NULL, persons=?, funding=?, guid=COALESCE(?,guid), medium=?, locked=? WHERE id=?`, f.title, f.author, f.description, httpUrl(f.image), httpUrl(f.link), etag, lastModified, now,
         f.persons?.length ? JSON.stringify(f.persons) : null, f.funding?.length ? JSON.stringify(f.funding) : null, f.guid ?? null, f.medium ?? null, f.locked ? 1 : 0, feedId);
@@ -106,9 +111,10 @@ export class Feeds {
             chapters_url=excluded.chapters_url, psc=excluded.psc, number=excluded.number, season=excluded.season, type=excluded.type, hash=excluded.hash`,
           feedId, e.guid, e.title, e.description, e.audioUrl, e.mime, e.size, e.durationMs, e.pubDate, httpUrl(e.image), httpUrl(e.link),
           httpUrl(e.chaptersUrl), psc, e.number, e.season, e.type, hash, now, transcripts, persons, alternates, e.numbering ?? null);
+        if (old === undefined) { const r = this.db.get("SELECT id FROM episodes WHERE feed_id=? AND guid=?", feedId, e.guid); if (r) newIds.push(r.id); }
       }
     });
-    return { inserted, changed };
+    return { inserted, changed, newIds, first };
   }
 
   async refreshFeed(feedId: number, force = false): Promise<string | null> {
@@ -120,8 +126,11 @@ export class Feeds {
         if (this.closed) return "shutting down";
         if (r.notModified) this.db.run("UPDATE feeds SET fetched_at=?, error=NULL WHERE id=?", Date.now(), feedId);
         else {
-          const { inserted, changed } = this.store(feedId, r.feed, r.etag, r.lastModified);
+          const { inserted, changed, newIds, first } = this.store(feedId, r.feed, r.etag, r.lastModified);
           if (inserted || changed || f.error) this.onFeedChanged(feedId, f.key);
+          if (newIds.length && !first && !String(f.key).startsWith("private:")) {
+            try { this.onNewEpisodes(feedId, f.key, newIds); } catch (err: any) { this.log.warn({ feed: f.key, err: String(err?.message) }, "server auto-queue failed"); }
+          }
           this.log.info({ feed: f.key, inserted, changed }, "feed refreshed");
         }
         return null;
