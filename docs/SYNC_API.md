@@ -136,6 +136,7 @@ another device already stored wins and the server only takes yours when it has n
 | `skipBackSec` / `skipForwardSec` | integer 5–120 / 5–300 | 10 / 30 |
 | `autoQueueEnabled` | boolean: add new episodes to Up Next | true |
 | `autoQueuePosition` | `"FRONT"` or `"BACK"` | `"BACK"` |
+| `trackButtons` | `"CHAPTERS_THEN_SECONDS"`, `"SECONDS"` or `"EPISODES"`: what next/previous on headphones, Bluetooth and car buttons do (a chapter if the episode has them, else the skip seconds; always the skip seconds; or the previous/next episode). Since 26.12.5 (server), phones from 26.12.13 | `"CHAPTERS_THEN_SECONDS"` |
 | `newEpisodeTimeoutDays` | integer 0–365 (0 = never) | 14 |
 | `autoDownloadEnabled` | boolean (the rule syncs; each device downloads for itself, files never sync) | true |
 | `retentionMode` | `"KEEP_ALL"`, `"KEEP_LATEST"`, `"DELETE_PLAYED"` | `"KEEP_LATEST"` |

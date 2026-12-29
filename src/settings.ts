@@ -24,6 +24,8 @@ export const SETTINGS: Record<string, Check> = {
   skipForwardSec: int(5, 300),
   autoQueueEnabled: bool,
   autoQueuePosition: oneOf("FRONT", "BACK"),
+  // 26.12.5: what next/previous on headphones and car buttons do (phones; apps from 26.12.13).
+  trackButtons: oneOf("CHAPTERS_THEN_SECONDS", "SECONDS", "EPISODES"),
   newEpisodeTimeoutDays: int(0, 365),
   autoDownloadEnabled: bool,
   retentionMode: oneOf("KEEP_ALL", "KEEP_LATEST", "DELETE_PLAYED"),

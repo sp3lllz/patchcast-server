@@ -133,7 +133,24 @@ describe("settings sync (0.10.0)", () => {
     assert.deepEqual([s.autoDownload, s.retentionMode, s.retentionKeep, s.newTimeoutDays, s.speed], [false, "KEEP_LATEST", 5, null, 1.5]);
   });
 
-  test("auto-queue weekdays per podcast sync (1 = Monday ... 7 = Sunday); bad values are dropped; every day = null; older keys untouched", async () => {
+  test("trackButtons (what headphone and car next/previous do) syncs: three values, anything else is refused", async () => {
+  const ctx = await withAdmin();
+  const a = await new Device(ctx).login("phone");
+  const b = await new Device(ctx).login("other");
+  let at = Date.now();
+  for (const v of ["CHAPTERS_THEN_SECONDS", "SECONDS", "EPISODES"]) {
+    at += 1000; // newest change wins, so each one is later
+    const r = await a.push({ clientTime: at, settings: [{ key: "trackButtons", value: v, changedAt: at }] });
+    assert.equal(r.status, 200, v);
+    assert.equal((await b.pull()).json.settings.find((x: any) => x.key === "trackButtons")?.value, v);
+  }
+  const bad = await a.push({ clientTime: at + 5000, settings: [{ key: "trackButtons", value: "NEXT_EPISODE", changedAt: at + 5000 }] });
+  assert.equal((await b.pull()).json.settings.find((x: any) => x.key === "trackButtons")?.value, "EPISODES", "an unknown value is dropped, the last good one stays");
+  assert.ok(bad.status === 200 || bad.status === 400);
+  await ctx.stop();
+});
+
+test("auto-queue weekdays per podcast sync (1 = Monday ... 7 = Sunday); bad values are dropped; every day = null; older keys untouched", async () => {
     await a.push({ subscriptions: [{ feedUrl: FEED, title: "X", settings: { speed: 1.5, autoQueueDays: [5, 2, 7, 5] }, settingsChangedAt: clock }] });
     clock += 1000;
     // An older app pushes only the keys it knows: the days stay.

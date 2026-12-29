@@ -38,7 +38,7 @@ export interface Config {
   version: string;
 }
 
-export const VERSION = "26.12.4";
+export const VERSION = "26.12.5";
 /** Password-era settings that 0.8 ignores. */
 export const REMOVED_ENV = ["ADMIN_USER", "ADMIN_PASSWORD", "ALLOW_REGISTRATION", "OIDC_PASSWORD_LOGIN"];
 
